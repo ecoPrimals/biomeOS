@@ -22,19 +22,45 @@ pass_family_id_flag = false
 pass_ai_model = false
 pass_ai_providers = false
 generate_jwt_secret = false
+[default.env_vars]
+# Windows: TCP fallback since Unix domain sockets unavailable
+PRIMAL_BIND_MODE = "tcp"
+
+[profiles.beardog]
+subcommand = "server"
+pass_socket_flag = false
+[profiles.beardog.env_vars]
+PRIMAL_BIND_MODE = "tcp"
+PORT = "9200"
 
 [profiles.songbird]
 subcommand = "server"
+pass_socket_flag = false
 pass_family_id_flag = false
 [profiles.songbird.env_vars]
 SONGBIRD_FEDERATION_PORT = "$SONGBIRD_FEDERATION_PORT"
 SONGBIRD_PEERS = "$SONGBIRD_PEERS"
 SONGBIRD_NODE_ID = "$node_id"
 SONGBIRD_PRODUCTION_BIND_ADDRESS = "0.0.0.0"
+PRIMAL_BIND_MODE = "tcp"
 [profiles.songbird.capability_sockets]
 SONGBIRD_SECURITY_PROVIDER = "security"
 BIOMEOS_SECURITY_SOCKET = "security"
 BEARDOG_SOCKET = "security"
+
+[profiles.skunkbat]
+subcommand = "server"
+pass_socket_flag = false
+[profiles.skunkbat.env_vars]
+PRIMAL_BIND_MODE = "tcp-only"
+PORT = "9202"
+
+[profiles.barracuda]
+subcommand = "server"
+pass_socket_flag = false
+[profiles.barracuda.env_vars]
+PRIMAL_BIND_MODE = "tcp_only"
+PORT = "9203"
 
 [profiles.nestgate]
 subcommand = "daemon"
@@ -43,6 +69,8 @@ pass_family_id_flag = true
 generate_jwt_secret = true
 [profiles.nestgate.env_vars]
 NESTGATE_JWT_SECRET_KEY = "NESTGATE_JWT_SECRET"
+NESTGATE_HTTP_PORT = "9201"
+PRIMAL_BIND_MODE = "tcp"
 
 [profiles.toadstool]
 subcommand = "server"
