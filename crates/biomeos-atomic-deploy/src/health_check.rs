@@ -75,6 +75,17 @@ impl HealthChecker {
     pub async fn check_primal(&self, socket_path: &Path) -> Result<HealthStatus> {
         // Check 1: Socket exists
         if !socket_path.exists() {
+            #[cfg(windows)]
+            if let Some(pid) = alive_by_pid(socket_path).await {
+                return Ok(HealthStatus {
+                    is_healthy: true,
+                    socket_exists: false,
+                    socket_accessible: false,
+                    rpc_responsive: None,
+                    latency_ms: None,
+                    message: Some(format!("Process alive (pid {pid}); no socket on this platform")),
+                });
+            }
             return Ok(HealthStatus {
                 is_healthy: false,
                 socket_exists: false,
@@ -125,7 +136,7 @@ impl HealthChecker {
     ) -> Result<HealthStatus> {
         // First do basic socket check
         let basic = self.check_primal(socket_path).await?;
-        if !basic.is_healthy {
+        if !basic.is_healthy || !basic.socket_exists {
             return Ok(basic);
         }
 
@@ -222,6 +233,28 @@ impl HealthChecker {
 
         Ok(results)
     }
+}
+
+/// Primals on Windows listen on TCP and never create the AF_UNIX path they were given, but their
+/// launcher still writes `<name>.pid` beside it. A living process there is the health signal.
+#[cfg(windows)]
+async fn alive_by_pid(socket_path: &Path) -> Option<u32> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let pid: u32 = tokio::fs::read_to_string(socket_path.with_extension("pid"))
+        .await
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    let out = tokio::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .await
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .contains(&format!("\"{pid}\""))
+        .then_some(pid)
 }
 
 #[cfg(test)]
