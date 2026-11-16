@@ -252,8 +252,10 @@ async fn alive_by_pid(socket_path: &Path) -> Option<u32> {
         .output()
         .await
         .ok()?;
-    String::from_utf8_lossy(&out.stdout)
-        .contains(&format!("\"{pid}\""))
+    // Windows reuses pids across reboots; the image name must match the primal.
+    let primal = socket_path.file_stem()?.to_str()?.split('-').next()?.to_ascii_lowercase();
+    let line = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+    (line.contains(&format!("\"{pid}\"")) && line.starts_with(&format!("\"{primal}")))
         .then_some(pid)
 }
 

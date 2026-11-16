@@ -63,9 +63,10 @@ pub(super) async fn cleanup_stale_sockets(socket_dir: &Path) {
 pub(super) async fn cleanup_stale_sockets(_socket_dir: &Path) {}
 
 /// Windows primals listen on TCP and never create `.sock` files, so liveness
-/// comes from the pid file the launcher writes.
+/// comes from the pid file the launcher writes. Windows reuses pids across
+/// reboots, so the image name must match the primal too.
 #[cfg(windows)]
-async fn pid_alive(pid_path: &Path) -> Option<u32> {
+async fn pid_alive(pid_path: &Path, primal: &str) -> Option<u32> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let pid: u32 = tokio::fs::read_to_string(pid_path)
         .await
@@ -79,8 +80,8 @@ async fn pid_alive(pid_path: &Path) -> Option<u32> {
         .output()
         .await
         .ok()?;
-    String::from_utf8_lossy(&out.stdout)
-        .contains(&format!("\"{pid}\""))
+    let line = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+    (line.contains(&format!("\"{pid}\"")) && line.starts_with(&format!("\"{primal}")))
         .then_some(pid)
 }
 
@@ -134,7 +135,7 @@ pub(super) async fn detect_ecosystem(socket_dir: &Path, family_id: &str) -> Ecos
                 if primal.contains('.') || active.iter().any(|a| a == primal) {
                     continue;
                 }
-                if let Some(pid) = pid_alive(&entry.path()).await {
+                if let Some(pid) = pid_alive(&entry.path(), primal).await {
                     info!("  Detected active {} (pid {}, TCP-only)", primal, pid);
                     active.push(primal.to_string());
                 }
