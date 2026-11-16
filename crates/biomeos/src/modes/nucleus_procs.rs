@@ -62,6 +62,28 @@ pub(super) async fn cleanup_stale_sockets(socket_dir: &Path) {
 #[cfg(windows)]
 pub(super) async fn cleanup_stale_sockets(_socket_dir: &Path) {}
 
+/// Windows primals listen on TCP and never create `.sock` files, so liveness
+/// comes from the pid file the launcher writes.
+#[cfg(windows)]
+async fn pid_alive(pid_path: &Path) -> Option<u32> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let pid: u32 = tokio::fs::read_to_string(pid_path)
+        .await
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    let out = Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .await
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .contains(&format!("\"{pid}\""))
+        .then_some(pid)
+}
+
 /// Detect whether an existing ecosystem is running.
 ///
 /// Scans the socket directory for any `*-{family_id}.sock` files and health-
@@ -94,6 +116,27 @@ pub(super) async fn detect_ecosystem(socket_dir: &Path, family_id: &str) -> Ecos
                 }
                 Err(_) => {
                     info!("  Stale socket for {} (will replace)", primal);
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        let pid_suffix = format!("-{family_id}.pid");
+        if let Ok(entries) = std::fs::read_dir(socket_dir) {
+            for entry in entries.flatten() {
+                let filename = entry.file_name();
+                let name = filename.to_string_lossy();
+                let Some(primal) = name.strip_suffix(&pid_suffix) else {
+                    continue;
+                };
+                if primal.contains('.') || active.iter().any(|a| a == primal) {
+                    continue;
+                }
+                if let Some(pid) = pid_alive(&entry.path()).await {
+                    info!("  Detected active {} (pid {}, TCP-only)", primal, pid);
+                    active.push(primal.to_string());
                 }
             }
         }

@@ -139,11 +139,35 @@ impl BiomeOsMode {
             return true;
         }
 
+        for provider in [&security_provider, &network_provider] {
+            if Self::tcp_hint_reachable(provider).await {
+                debug!("✅ Tower provider ({}) reachable via TCP hint", provider);
+                return true;
+            }
+        }
+
         debug!(
             "❌ Tower Atomic not found (checked {:?} and {:?})",
             security_socket, network_socket
         );
         false
+    }
+
+    /// Probe the `<PRIMAL>_TCP` endpoint hint (same convention as socket discovery).
+    /// Platforms without Unix sockets run Tower primals on TCP only.
+    async fn tcp_hint_reachable(primal_name: &str) -> bool {
+        let key = format!("{}_TCP", primal_name.to_uppercase().replace('-', "_"));
+        let Some(endpoint) = std::env::var(&key)
+            .ok()
+            .and_then(|v| TransportEndpoint::parse(&v))
+            .filter(|e| matches!(e, TransportEndpoint::TcpSocket { .. }))
+        else {
+            return false;
+        };
+        matches!(
+            timeout(Duration::from_millis(250), connect_transport(&endpoint)).await,
+            Ok(Ok(_))
+        )
     }
 
     /// Check if a primal is reachable via its transport endpoint.
