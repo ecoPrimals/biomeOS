@@ -47,9 +47,10 @@ use tokio::sync::mpsc;
 use tracing::{debug, info};
 
 use crate::AppState;
+use crate::brain::{self, Brain};
 use crate::filesystem::{Want, resolve};
 use crate::tools::{self, ToolCtx};
-use crate::{ollama, reach, squirrel};
+use crate::{reach, squirrel};
 
 /// Most times the model may be asked in one run.
 const MAX_TURNS: usize = 24;
@@ -280,17 +281,16 @@ async fn run(
     events: mpsc::Sender<Value>,
     mut inbox: mpsc::Receiver<Answer>,
 ) -> Result<(), String> {
-    let base = state
-        .services
-        .ollama_url
-        .clone()
-        .ok_or("No model engine was found on this device.")?;
+    let mut brain = Brain::here(state);
+    if !brain.found() {
+        return Err("No model engine was found on this device.".to_string());
+    }
     let workspace = resolve(&state.config.roots, &ask.workspace, Want::Existing)
         .map_err(|(_, why)| format!("Cannot work in {}: {why}", ask.workspace))?;
     if !workspace.is_dir() {
         return Err(format!("{} is not a folder.", workspace.display()));
     }
-    if !ollama::can_use_tools(&base, &ask.model).await? {
+    if !brain::can_use_tools(state, &ask.model).await? {
         return Err(format!(
             "{} cannot use tools. Pick another model, or turn tools off to chat with this one.",
             ask.model
@@ -339,7 +339,7 @@ async fn run(
             "stream": true,
             "options": { "num_ctx": NUM_CTX, "temperature": 0.2 },
         });
-        let mut reply = chat(&base, &body, &ask.model, &events).await?;
+        let mut reply = brain.chat(&body, &ask.model, &events).await?;
         if reply.tool_calls.is_empty() {
             reply.tool_calls = calls_in_text(&reply.content, &offered);
         }
@@ -386,42 +386,6 @@ async fn run(
     Err(format!(
         "Gaia stopped after {MAX_TURNS} rounds of tool use without reaching an answer. Ask again to let her continue from here."
     ))
-}
-
-/// One turn of the model. When another model fills the graphics card and
-/// the engine did not make room for this one, room is made, once, and the
-/// user is told.
-async fn chat(
-    base: &str,
-    body: &Value,
-    model: &str,
-    events: &mpsc::Sender<Value>,
-) -> Result<ollama::Turn, String> {
-    let why = match ollama::chat_stream(base, body, events).await {
-        Err(why) if ollama::card_is_full(&why) => why,
-        other => return other,
-    };
-    let dropped = ollama::make_room(base, model).await;
-    if dropped.is_empty() {
-        return Err(format!(
-            "The graphics card has no room to load {model}, and no other model is loaded that could be let go. Something else is using the card. (The engine said: {why})"
-        ));
-    }
-    let _ = events
-        .send(json!({ "t": "note", "text": format!(
-            "The graphics card was full, so {} was unloaded to make room for {model}.",
-            dropped.join(" and ")
-        )}))
-        .await;
-    ollama::chat_stream(base, body, events).await.map_err(|again| {
-        if ollama::card_is_full(&again) {
-            format!(
-                "The graphics card has no room to load {model}, even with the other models unloaded. Try a smaller model. (The engine said: {again})"
-            )
-        } else {
-            again
-        }
-    })
 }
 
 /// Carry out one tool call: check it, ask the user when it needs asking,

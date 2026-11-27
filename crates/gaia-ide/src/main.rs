@@ -23,7 +23,8 @@
 //! │                       unstage, commit                    │
 //! │  /api/terminal      → WebSocket to a shell on a pty      │
 //! │  /api/agent         → WebSocket: Gaia using her tools    │
-//! │  /api/models        → the engine's models, tools or not  │
+//! │  /api/models        → the models, tools or not           │
+//! │  /api/chat          → plain chat, through squirrel       │
 //! │  /api/reach         → are primals / Cursor's agent here  │
 //! │  /api/ollama/*      → proxy to the local model engine    │
 //! │  /api/forge/*       → proxy to Forgejo                   │
@@ -53,6 +54,7 @@
 )]
 
 mod agent;
+mod brain;
 mod config;
 mod discovery;
 mod filesystem;
@@ -101,7 +103,7 @@ pub struct AppState {
     pub token: String,
     /// `Host` header values this server answers to
     pub allowed_hosts: Vec<String>,
-    /// The engine's model list and when it was read (see `ollama::models`)
+    /// The model list and when it was read (see `brain::models`)
     pub models: tokio::sync::Mutex<Option<(std::time::Instant, serde_json::Value)>>,
 }
 
@@ -120,6 +122,8 @@ It takes no other arguments. Settings are read from the environment:
   GAIA_IDE_ROOTS       folders the IDE may open, separated by ':'
   GAIA_IDE_NO_BROWSER  set to any value to not open the browser
   GAIA_IDE_OLLAMA      the model engine's address
+  GAIA_IDE_BRAIN       `engine` to ask the model engine directly; otherwise
+                       chat goes through squirrel when squirrel can carry it
   GAIA_IDE_FORGE       the forge's address
   GAIA_IDE_HOSTS       more host names the page may be reached by
   GAIA_IDE_SHELL       the shell the terminal runs
@@ -305,7 +309,8 @@ fn router(state: Arc<AppState>, vendor_dir: &Path) -> Router {
         .route("/api/terminal", get(terminal::terminal))
         // Gaia with tools, and which models can use them
         .route("/api/agent", get(agent::agent))
-        .route("/api/models", get(ollama::models))
+        .route("/api/models", get(brain::models))
+        .route("/api/chat", post(brain::plain_chat))
         .route("/api/reach", get(reach::available))
         // Services carried through this origin
         .route("/api/forge/{*path}", get(proxy::forge_proxy).post(proxy::forge_proxy))

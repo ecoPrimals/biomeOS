@@ -48,6 +48,9 @@ pub struct Config {
     pub shell: String,
     /// Whether to open the browser once listening.
     pub open_browser: bool,
+    /// Whether the model engine is asked directly even when squirrel could
+    /// carry the chat (`GAIA_IDE_BRAIN=engine`).
+    pub engine_only: bool,
 }
 
 impl Config {
@@ -123,6 +126,14 @@ impl Config {
                 .or_else(|| var("SHELL"))
                 .unwrap_or_else(|| "/bin/bash".to_string()),
             open_browser: var("GAIA_IDE_NO_BROWSER").is_none(),
+            engine_only: match var("GAIA_IDE_BRAIN").as_deref() {
+                None | Some("squirrel") => false,
+                Some("engine") => true,
+                Some(other) => {
+                    warn!("GAIA_IDE_BRAIN ignored ({other}): it is `squirrel` or `engine`");
+                    false
+                }
+            },
         }
     }
 

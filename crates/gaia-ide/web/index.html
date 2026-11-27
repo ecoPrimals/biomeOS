@@ -228,7 +228,7 @@ button{cursor:pointer}
       </div>
       <div id="welcome">
         <h1>🌿 Gaia IDE</h1>
-        <p>Your editor, on your hardware. This page loads nothing from the internet. Files and terminals stay on this device; chat goes only to the model engine shown at the top right.</p>
+        <p>Your editor, on your hardware. This page loads nothing from the internet. Files and terminals stay on this device; chat goes only to the models on it, by the way shown at the top right.</p>
         <h2>Start</h2>
         <p>Pick a file in the tree on the left, or press <kbd>Ctrl+P</kbd> and type part of its name.</p>
         <p>Double-click a folder to make it the workspace. <span class="dim">New terminals start there.</span></p>
@@ -1022,8 +1022,16 @@ async function loadModels() {
     if (!capable) $('tools-label').title = 'None of the models on this device can use tools.';
     fillModels();
     $('led-engine').classList.add('on');
-    $('engine-text').textContent = 'engine: ' + (G.ollama || '').replace('http://', '') + ' · ' + modelList.length + ' models';
-    $('pill-engine').title = 'Local model engine. ' + capable + ' of its ' + modelList.length + ' models can use tools.';
+    const count = modelList.length + ' models';
+    const canUse = capable + ' of the ' + count + ' can use tools.';
+    if (data.via === 'squirrel') {
+      const from = (data.providers || []).join(', ') || 'its providers';
+      $('engine-text').textContent = 'brain: squirrel · ' + count;
+      $('pill-engine').title = 'Gaia is asked through squirrel, the organism\'s hub, which passes the chat on to ' + from + '. ' + canUse;
+    } else {
+      $('engine-text').textContent = 'engine: ' + (data.engine || G.ollama || '').replace('http://', '') + ' · ' + count;
+      $('pill-engine').title = 'The model engine is asked directly: squirrel is not running here, or cannot carry a chat. ' + canUse;
+    }
   } catch (e) {
     modelList = [];
     $('use-tools').checked = false;
@@ -1080,8 +1088,8 @@ async function sendPlain() {
   let answer = '';
   let failed = null;
   try {
-    const res = await api('/api/ollama/chat', {
-      body: { model, messages, stream: true, options: { num_ctx: 8192 } },
+    const res = await api('/api/chat', {
+      body: { model, messages, options: { num_ctx: 8192 } },
       raw: true, signal: aborter.signal,
     });
     const reader = res.body.getReader();
@@ -1099,6 +1107,7 @@ async function sendPlain() {
         let j;
         try { j = JSON.parse(line); } catch { continue; }
         if (j.error) throw new Error(j.error);
+        if (j.note) out.before(el('div', 'faintnote', j.note));
         if (j.message && j.message.content) answer += j.message.content;
       }
       const pinned = box.scrollHeight - box.scrollTop - box.clientHeight < 60;

@@ -2,20 +2,15 @@
 // Copyright 2025-2026 ecoPrimals Project
 
 //! A small client for the local model engine (Ollama's HTTP API): whole
-//! answers, streamed chat with tool calls, and the model list.
+//! answers and streamed chat with tool calls. Used when squirrel cannot
+//! carry the chat (see `brain`).
 
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use axum::{Json, extract::State, response::IntoResponse};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::AppState;
-
-/// How long the model list is reused before the engine is asked again.
-const MODELS_TTL: Duration = Duration::from_secs(60);
 /// Longest wait for the engine to start answering (a cold model must load).
 const FIRST_BYTE: Duration = Duration::from_secs(180);
 /// Longest silence in the middle of an answer.
@@ -217,44 +212,6 @@ async fn take_line(
         turn.tool_calls.extend(calls.iter().cloned());
     }
     Ok(())
-}
-
-/// `/api/models` — the engine's models, each marked with whether it can use
-/// tools. Asked once a minute at most.
-pub async fn models(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let Some(base) = state.services.ollama_url.clone() else {
-        return Json(json!({ "models": [], "error": "no model engine found on this device" }));
-    };
-
-    let mut cache = state.models.lock().await;
-    if let Some((at, list)) = cache.as_ref() {
-        if at.elapsed() < MODELS_TTL {
-            return Json(list.clone());
-        }
-    }
-
-    let names: Vec<String> = match call(hyper::Method::GET, &format!("{base}/api/tags"), None).await
-    {
-        Ok(text) => serde_json::from_str::<Value>(&text)
-            .ok()
-            .and_then(|v| v.get("models").and_then(Value::as_array).cloned())
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|m| m.get("name").and_then(Value::as_str).map(str::to_string))
-            .collect(),
-        Err(e) => return Json(json!({ "models": [], "error": e })),
-    };
-
-    let mut models = Vec::with_capacity(names.len());
-    for name in names {
-        let tools = can_use_tools(&base, &name).await.unwrap_or(false);
-        models.push(json!({ "name": name, "tools": tools }));
-    }
-    models.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-
-    let list = json!({ "models": models, "engine": base });
-    *cache = Some((Instant::now(), list.clone()));
-    Json(list)
 }
 
 #[cfg(test)]
