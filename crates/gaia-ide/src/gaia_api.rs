@@ -57,7 +57,7 @@ pub async fn models(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         }));
     };
 
-    match ollama_call(hyper::Method::GET, &format!("{ollama_url}/api/tags"), None).await {
+    match crate::ollama::call(hyper::Method::GET, &format!("{ollama_url}/api/tags"), None).await {
         Ok(text) => {
             let names: Vec<String> = serde_json::from_str::<serde_json::Value>(&text)
                 .ok()
@@ -96,9 +96,18 @@ pub async fn cortex(
         }));
     };
 
-    let model = payload.get("model").and_then(|m| m.as_str()).unwrap_or("gaia:latest");
-    let message = payload.get("message").and_then(|m| m.as_str()).unwrap_or("");
-    let context = payload.get("context").and_then(|c| c.as_str()).unwrap_or("");
+    let model = payload
+        .get("model")
+        .and_then(|m| m.as_str())
+        .unwrap_or("gaia:latest");
+    let message = payload
+        .get("message")
+        .and_then(|m| m.as_str())
+        .unwrap_or("");
+    let context = payload
+        .get("context")
+        .and_then(|c| c.as_str())
+        .unwrap_or("");
 
     info!("🌿 Gaia cortex: model={model} msg_len={}", message.len());
 
@@ -119,7 +128,13 @@ pub async fn cortex(
         "stream": false
     });
 
-    match ollama_call(hyper::Method::POST, &format!("{ollama_url}/api/chat"), Some(&body)).await {
+    match crate::ollama::call(
+        hyper::Method::POST,
+        &format!("{ollama_url}/api/chat"),
+        Some(&body),
+    )
+    .await
+    {
         Ok(text) => {
             // Parse the engine's answer and wrap it in Gaia's format
             let answer: serde_json::Value = serde_json::from_str(&text)
@@ -145,53 +160,17 @@ pub async fn cortex(
     }
 }
 
-/// One request to the model engine, answer returned whole.
-async fn ollama_call(
-    method: hyper::Method,
-    target: &str,
-    body: Option<&serde_json::Value>,
-) -> Result<String, String> {
-    let uri: hyper::Uri = target.parse().map_err(|e| format!("bad url: {e}"))?;
-    let host = uri.host().unwrap_or("localhost");
-    let port = uri.port_u16().unwrap_or(80);
-
-    let stream = tokio::net::TcpStream::connect(format!("{host}:{port}"))
-        .await
-        .map_err(|e| format!("connect: {e}"))?;
-    let io = hyper_util::rt::TokioIo::new(stream);
-    let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
-        .await
-        .map_err(|e| format!("handshake: {e}"))?;
-    tokio::spawn(async move {
-        let _ = conn.await;
-    });
-
-    let bytes = match body {
-        Some(b) => serde_json::to_vec(b).map_err(|e| format!("serialize: {e}"))?,
-        None => Vec::new(),
-    };
-    let req = hyper::Request::builder()
-        .method(method)
-        .uri(uri.path_and_query().map_or("/", |pq| pq.as_str()))
-        .header("Host", host)
-        .header("Content-Type", "application/json")
-        .body(axum::body::Body::from(bytes))
-        .map_err(|e| format!("build request: {e}"))?;
-
-    let resp = sender.send_request(req).await.map_err(|e| format!("send: {e}"))?;
-    let body = axum::body::to_bytes(axum::body::Body::new(resp.into_body()), 4 * 1024 * 1024)
-        .await
-        .map_err(|e| format!("read body: {e}"))?;
-    String::from_utf8(body.to_vec()).map_err(|e| format!("utf8: {e}"))
-}
-
 /// Gaia RSS Feed — sovereign discovery signal
 ///
 /// `/gaia/feed.rss` — Gaia's own identity feed. Not OpenAI-branded.
 /// Discovers Gaia as a sovereign organism, not a "model provider".
 pub async fn rss(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let now = chrono::Utc::now().to_rfc2822();
-    let cortex_status = if state.services.ollama_url.is_some() { "active" } else { "seeking" };
+    let cortex_status = if state.services.ollama_url.is_some() {
+        "active"
+    } else {
+        "seeking"
+    };
 
     let rss = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>

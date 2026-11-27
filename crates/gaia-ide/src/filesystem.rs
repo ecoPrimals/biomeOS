@@ -74,7 +74,12 @@ pub fn resolve(roots: &[PathBuf], raw: &str, want: Want) -> Result<PathBuf, Refu
 /// Resolve a path that does not exist yet: resolve the nearest parent that
 /// does, then add the missing names back.
 fn new_path(path: &Path) -> Result<PathBuf, Refusal> {
-    let bad = || (StatusCode::BAD_REQUEST, "path cannot be resolved".to_string());
+    let bad = || {
+        (
+            StatusCode::BAD_REQUEST,
+            "path cannot be resolved".to_string(),
+        )
+    };
     let mut missing: Vec<OsString> = Vec::new();
     let mut cur = path;
     loop {
@@ -136,13 +141,21 @@ pub async fn read_file(
     if meta.len() > MAX_READ {
         return fail((
             StatusCode::PAYLOAD_TOO_LARGE,
-            format!("file is {} bytes; the editor opens up to {MAX_READ}", meta.len()),
+            format!(
+                "file is {} bytes; the editor opens up to {MAX_READ}",
+                meta.len()
+            ),
         ));
     }
 
     let bytes = match tokio::fs::read(&path).await {
         Ok(b) => b,
-        Err(e) => return fail((StatusCode::INTERNAL_SERVER_ERROR, format!("cannot read: {e}"))),
+        Err(e) => {
+            return fail((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("cannot read: {e}"),
+            ));
+        }
     };
     let size = bytes.len();
     let Ok(content) = String::from_utf8(bytes) else {
@@ -187,7 +200,10 @@ pub async fn write_file(
     let existing = tokio::fs::metadata(&path).await.ok();
     if let Some(meta) = &existing {
         if meta.is_dir() {
-            return fail((StatusCode::BAD_REQUEST, "that path is a directory".to_string()));
+            return fail((
+                StatusCode::BAD_REQUEST,
+                "that path is a directory".to_string(),
+            ));
         }
         let on_disk = mtime_ms(meta);
         if req.if_mtime.is_some_and(|seen| seen != on_disk) {
@@ -211,7 +227,10 @@ pub async fn write_file(
 
     // Written in place so the file keeps its mode, owner and hard links.
     if let Err(e) = tokio::fs::write(&path, &req.content).await {
-        return fail((StatusCode::INTERNAL_SERVER_ERROR, format!("cannot write: {e}")));
+        return fail((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("cannot write: {e}"),
+        ));
     }
     let mtime = tokio::fs::metadata(&path).await.map_or(0, |m| mtime_ms(&m));
 
@@ -301,9 +320,11 @@ pub struct FindParams {
 
 /// One search result
 #[derive(Serialize)]
-struct Found {
-    path: String,
-    rel: String,
+pub struct Found {
+    /// Absolute path
+    pub path: String,
+    /// Path relative to the directory searched
+    pub rel: String,
 }
 
 /// Find files by name under a directory (quick open).
@@ -315,11 +336,7 @@ pub async fn find_files(
         Ok(p) => p,
         Err(r) => return fail(r),
     };
-    let words: Vec<String> = params
-        .q
-        .split_whitespace()
-        .map(str::to_lowercase)
-        .collect();
+    let words: Vec<String> = params.q.split_whitespace().map(str::to_lowercase).collect();
     if words.is_empty() {
         return Json(serde_json::json!({ "results": [], "complete": true })).into_response();
     }
@@ -330,13 +347,16 @@ pub async fn find_files(
         Ok((results, complete)) => {
             Json(serde_json::json!({ "results": results, "complete": complete })).into_response()
         }
-        Err(e) => fail((StatusCode::INTERNAL_SERVER_ERROR, format!("search failed: {e}"))),
+        Err(e) => fail((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("search failed: {e}"),
+        )),
     }
 }
 
 /// Walk a directory tree for paths containing every word. Returns the best
 /// matches and whether the whole tree was seen.
-fn walk(root: &Path, words: &[String], limit: usize) -> (Vec<Found>, bool) {
+pub fn walk(root: &Path, words: &[String], limit: usize) -> (Vec<Found>, bool) {
     let started = Instant::now();
     let mut seen = 0usize;
     let mut complete = true;
@@ -438,7 +458,10 @@ mod tests {
     fn outside_and_dotdot_are_refused() {
         let s = Scratch::new("out");
         let roots = [s.root()];
-        for raw in [s.at("outside/secret.txt"), s.at("root/../outside/secret.txt")] {
+        for raw in [
+            s.at("outside/secret.txt"),
+            s.at("root/../outside/secret.txt"),
+        ] {
             let (status, _) = resolve(&roots, &raw, Want::Existing).unwrap_err();
             assert_eq!(status, StatusCode::FORBIDDEN, "{raw}");
         }
@@ -471,7 +494,8 @@ mod tests {
         std::os::unix::fs::symlink(s.0.join("outside/ghost.txt"), s.root().join("ghost")).unwrap();
 
         // An existing file reached through a link.
-        let (status, _) = resolve(&roots, &s.at("root/door/secret.txt"), Want::Existing).unwrap_err();
+        let (status, _) =
+            resolve(&roots, &s.at("root/door/secret.txt"), Want::Existing).unwrap_err();
         assert_eq!(status, StatusCode::FORBIDDEN);
         // A new file under a linked directory.
         let (status, _) = resolve(&roots, &s.at("root/door/new.txt"), Want::MayCreate).unwrap_err();

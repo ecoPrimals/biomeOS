@@ -18,6 +18,8 @@
 //! │  GET /vendor/*      → Monaco + xterm, vendored on disk   │
 //! │  /api/fs/*          → read / write / list / find         │
 //! │  /api/terminal      → WebSocket to a shell on a pty      │
+//! │  /api/agent         → WebSocket: Gaia using her tools    │
+//! │  /api/models        → the engine's models, tools or not  │
 //! │  /api/ollama/*      → proxy to the local model engine    │
 //! │  /api/forge/*       → proxy to Forgejo                   │
 //! │  /api/status        → what was found at start            │
@@ -45,13 +47,17 @@
     )
 )]
 
+mod agent;
 mod config;
 mod discovery;
 mod filesystem;
 mod gaia_api;
 mod guard;
+mod ollama;
 mod proxy;
+mod squirrel;
 mod terminal;
+mod tools;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -87,6 +93,8 @@ pub struct AppState {
     pub token: String,
     /// `Host` header values this server answers to
     pub allowed_hosts: Vec<String>,
+    /// The engine's model list and when it was read (see `ollama::models`)
+    pub models: tokio::sync::Mutex<Option<(std::time::Instant, serde_json::Value)>>,
 }
 
 fn main() {
@@ -127,8 +135,9 @@ async fn async_main() {
     // the token file of the one already running.
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(l) => l,
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse
-            && discovery::ide_running(addr.port()).await =>
+        Err(e)
+            if e.kind() == std::io::ErrorKind::AddrInUse
+                && discovery::ide_running(addr.port()).await =>
         {
             // Started twice, like any desktop app: show the one already open.
             info!("Gaia IDE is already running at {url}");
@@ -146,7 +155,7 @@ async fn async_main() {
 
     let services = discovery::discover_services(&config).await;
     let token = guard::new_token();
-    let token_file = write_token_file(&token);
+    let token_file = write_token_file(&token, addr.port());
     let allowed_hosts = config.allowed_hosts();
     let open_browser_after = config.open_browser;
     let vendor_dir = config.vendor_dir.clone();
@@ -156,6 +165,7 @@ async fn async_main() {
         services,
         token,
         allowed_hosts,
+        models: tokio::sync::Mutex::new(None),
     });
 
     let app = router(state, vendor_dir);
@@ -168,7 +178,10 @@ async fn async_main() {
         warn!("   Listening beyond this device. Callers from elsewhere must supply the token.");
     }
     if let Some(path) = &token_file {
-        info!("   Session token (for scripts and other tools): {}", path.display());
+        info!(
+            "   Session token (for scripts and other tools): {}",
+            path.display()
+        );
     }
 
     if open_browser_after {
@@ -221,6 +234,9 @@ fn router(state: Arc<AppState>, vendor_dir: PathBuf) -> Router {
         .route("/api/fs/list", get(filesystem::list_dir))
         .route("/api/fs/find", get(filesystem::find_files))
         .route("/api/terminal", get(terminal::terminal))
+        // Gaia with tools, and which models can use them
+        .route("/api/agent", get(agent::agent))
+        .route("/api/models", get(ollama::models))
         // Services carried through this origin
         .route("/api/forge/{*path}", get(proxy::forge_proxy).post(proxy::forge_proxy))
         .route("/api/ollama/{*path}", get(proxy::ollama_proxy).post(proxy::ollama_proxy))
@@ -282,14 +298,23 @@ async fn page_handler(
     (
         StatusCode::OK,
         [
-            (header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8")),
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/html; charset=utf-8"),
+            ),
             (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
             (
                 header::HeaderName::from_static("x-content-type-options"),
                 HeaderValue::from_static("nosniff"),
             ),
-            (header::REFERRER_POLICY, HeaderValue::from_static("no-referrer")),
-            (header::CONTENT_SECURITY_POLICY, content_policy(&state.allowed_hosts)),
+            (
+                header::REFERRER_POLICY,
+                HeaderValue::from_static("no-referrer"),
+            ),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                content_policy(&state.allowed_hosts),
+            ),
         ],
         page,
     )
@@ -305,7 +330,8 @@ fn content_policy(hosts: &[String]) -> HeaderValue {
          connect-src 'self' {}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
         sockets.join(" ")
     );
-    HeaderValue::from_str(&policy).unwrap_or_else(|_| HeaderValue::from_static("default-src 'self'"))
+    HeaderValue::from_str(&policy)
+        .unwrap_or_else(|_| HeaderValue::from_static("default-src 'self'"))
 }
 
 /// Status endpoint — what was found at start
@@ -324,10 +350,16 @@ async fn status_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse
 
 /// Write the session token where only this user can read it, for scripts
 /// and other tools on this device. Returns the path when written.
-fn write_token_file(token: &str) -> Option<PathBuf> {
+fn write_token_file(token: &str, port: u16) -> Option<PathBuf> {
     use std::io::Write;
 
-    let path = config::runtime_dir().join("gaia-ide.token");
+    // A second IDE on another port keeps its own file and leaves this one alone.
+    let name = if port == config::DEFAULT_PORT {
+        "gaia-ide.token".to_string()
+    } else {
+        format!("gaia-ide-{port}.token")
+    };
+    let path = config::runtime_dir().join(name);
     let _ = std::fs::remove_file(&path);
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -336,7 +368,10 @@ fn write_token_file(token: &str) -> Option<PathBuf> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    match options.open(&path).and_then(|mut f| f.write_all(token.as_bytes())) {
+    match options
+        .open(&path)
+        .and_then(|mut f| f.write_all(token.as_bytes()))
+    {
         Ok(()) => Some(path),
         Err(e) => {
             warn!("could not write the token file {}: {e}", path.display());
@@ -349,7 +384,9 @@ fn write_token_file(token: &str) -> Option<PathBuf> {
 fn open_browser(url: &str) {
     #[cfg(target_os = "windows")]
     {
-        let _ = std::process::Command::new("cmd").args(["/C", "start", url]).spawn();
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", url])
+            .spawn();
     }
     #[cfg(target_os = "macos")]
     {

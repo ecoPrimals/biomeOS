@@ -93,6 +93,28 @@ button{cursor:pointer}
 .msg .bar{display:flex;gap:6px;margin:0 0 8px;align-items:center}
 .msg .bar .btn{padding:1px 9px;font-size:12px}
 .msg .bar .lang{color:var(--dim);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.step{margin:0 0 6px;border:1px solid var(--border);border-radius:6px;background:rgba(0,0,0,.18);font-size:12px}
+.step .head{display:flex;align-items:baseline;gap:7px;padding:4px 8px}
+.step .ico{flex-shrink:0;width:1.2em;text-align:center;color:var(--dim)}
+.step.ok .ico{color:var(--green)} .step.bad .ico{color:var(--red)} .step.wait .ico{color:var(--gold)}
+.step .what{flex:1;min-width:0;overflow-wrap:anywhere;white-space:pre-wrap;color:var(--fg)}
+.step.wait{border-color:rgba(210,153,34,.55);background:rgba(210,153,34,.07)}
+.step .ask{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:2px 8px 7px 8px;color:var(--gold)}
+.step .ask .btn{padding:1px 9px;font-size:12px}
+.step .line{padding:0 8px 5px 31px;color:var(--dim);overflow-wrap:anywhere}
+.step.bad .line{color:#ffa198}
+.step details{border-top:1px solid var(--border)}
+.step summary{cursor:pointer;color:var(--dim);padding:2px 8px;user-select:none}
+.step details pre{margin:0;padding:6px 8px;max-height:260px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--dim);background:rgba(0,0,0,.3)}
+.proposal{margin:0 0 8px;border:1px solid rgba(188,140,255,.35);border-radius:6px;background:rgba(188,140,255,.06)}
+.proposal .title{padding:4px 8px;color:var(--violet);overflow-wrap:anywhere}
+.proposal pre{margin:0;padding:6px 8px;max-height:300px;overflow:auto;white-space:pre;background:rgba(0,0,0,.3);border-top:1px solid var(--border);border-bottom:1px solid var(--border);font-size:12px}
+.proposal .del{color:#ffa198;display:block} .proposal .add{color:#7ee787;display:block}
+.proposal .bar{display:flex;gap:6px;align-items:center;padding:5px 8px}
+.proposal .bar .btn{padding:1px 9px;font-size:12px}
+.faintnote{color:var(--dim);font-size:12px;margin:0 0 8px 2px}
+.facts{font-size:12px;margin:0 0 10px;padding:5px 8px;border-left:3px solid var(--cyan);background:rgba(88,166,255,.07);color:var(--fg);overflow-wrap:anywhere}
+.facts b{color:var(--cyan);font-weight:700}
 #ai-input-area{border-top:1px solid var(--border);padding:8px;display:flex;flex-direction:column;gap:6px}
 #ai-input{width:100%;min-height:72px;max-height:240px;resize:vertical;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:8px;line-height:1.45}
 #ai-actions{display:flex;gap:6px;align-items:center}
@@ -156,7 +178,7 @@ button{cursor:pointer}
         <h2>Keys</h2>
         <p><kbd>Ctrl+S</kbd> save &nbsp; <kbd>Ctrl+P</kbd> find a file &nbsp; <kbd>Ctrl+I</kbd> ask Gaia &nbsp; <kbd>Ctrl+`</kbd> terminal &nbsp; <kbd>F1</kbd> editor commands</p>
         <h2>The three panels</h2>
-        <p><b>Editor</b> — Monaco, the engine inside VS Code. <b>Gaia</b> (right) — chat with the models on this device; she can see the file you have open and propose edits you apply with one click. <b>Terminal</b> (below) — a real shell.</p>
+        <p><b>Editor</b> — Monaco, the engine inside VS Code. <b>Gaia</b> (right) — the models on this device. With <b>tools</b> on she reads and searches the workspace herself, proposes edits you apply with one click, and asks before running any command. <b>Terminal</b> (below) — a real shell.</p>
         <p class="dim" id="welcome-note"></p>
       </div>
     </div>
@@ -182,7 +204,8 @@ button{cursor:pointer}
         <button class="btn ai" id="ai-send">send</button>
         <button class="btn quiet" id="ai-stop" disabled>stop</button>
         <button class="btn quiet" id="ai-clear" title="Forget this conversation">clear</button>
-        <label title="Send the open file along with the question"><input type="checkbox" id="ctx-file" checked><span id="ctx-name">with open file</span></label>
+        <label id="tools-label" title="Let Gaia read and search this workspace, propose edits, and ask to run commands. Off: plain chat about the open file."><input type="checkbox" id="use-tools" checked><span>tools</span></label>
+        <label title="Tell Gaia which file is open (with tools) or send its content (without)"><input type="checkbox" id="ctx-file" checked><span id="ctx-name">with open file</span></label>
       </div>
     </div>
   </aside>
@@ -564,19 +587,44 @@ function say(role, text) {
   return m;
 }
 
+let modelList = []; // [{ name, tools }]
+
+function toolsOn() { return $('use-tools').checked && modelList.some(m => m.tools); }
+
+// With tools on, only models that can use them are offered. Each mode
+// remembers its own choice.
+function fillModels() {
+  const sel = $('model');
+  const withTools = toolsOn();
+  const names = modelList.filter(m => !withTools || m.tools).map(m => m.name);
+  sel.replaceChildren(...names.map(n => { const o = el('option', '', n); o.value = n; return o; }));
+  const saved = store.get(withTools ? 'model-tools' : 'model');
+  const first = (...tests) => { for (const t of tests) { const n = names.find(x => t.test(x)); if (n) return n; } return names[0]; };
+  sel.value = names.includes(saved) ? saved
+    : withTools ? first(/^gaia:latest$/i, /^gaia-tissue-cortex/i, /^qwen2\.5/i, /^gaia/i)
+    : first(/^gaia-code/i, /coder/i, /code/i);
+  $('ai-input').placeholder = withTools ? 'Ask Gaia to find, explain or change something… (Ctrl+Enter)' : 'Ask Gaia… (Ctrl+Enter to send)';
+}
+
 async function loadModels() {
   const sel = $('model');
   try {
-    const data = await api('/api/ollama/tags');
-    const names = (data.models || []).map(m => m.name).sort();
-    sel.replaceChildren(...names.map(n => { const o = el('option', '', n); o.value = n; return o; }));
-    if (!names.length) throw new Error('the engine has no models');
-    const saved = store.get('model');
-    sel.value = names.includes(saved) ? saved
-      : (names.find(n => /^gaia-code/i.test(n)) || names.find(n => /coder/i.test(n)) || names.find(n => /code/i.test(n)) || names[0]);
+    const data = await api('/api/models');
+    if (data.error) throw new Error(data.error);
+    modelList = data.models || [];
+    if (!modelList.length) throw new Error('the engine has no models');
+    const capable = modelList.filter(m => m.tools).length;
+    $('use-tools').checked = store.get('tools', '1') === '1' && capable > 0;
+    $('use-tools').disabled = capable === 0;
+    if (!capable) $('tools-label').title = 'None of the models on this device can use tools.';
+    fillModels();
     $('led-engine').classList.add('on');
-    $('engine-text').textContent = 'engine: ' + (G.ollama || '').replace('http://', '') + ' · ' + names.length + ' models';
+    $('engine-text').textContent = 'engine: ' + (G.ollama || '').replace('http://', '') + ' · ' + modelList.length + ' models';
+    $('pill-engine').title = 'Local model engine. ' + capable + ' of its ' + modelList.length + ' models can use tools.';
   } catch (e) {
+    modelList = [];
+    $('use-tools').checked = false;
+    $('use-tools').disabled = true;
     $('led-engine').classList.remove('on');
     $('engine-text').textContent = 'engine: not reachable';
     sel.replaceChildren(el('option', '', 'no models'));
@@ -610,10 +658,12 @@ function systemPrompt() {
   return s;
 }
 
-async function sendChat() {
+function sendChat() { return toolsOn() ? sendAgent() : sendPlain(); }
+
+async function sendPlain() {
   const input = $('ai-input');
   const text = input.value.trim();
-  if (!text || aborter) return;
+  if (!text || aborter || run) return;
   const model = $('model').value;
   input.value = '';
   say('user', text);
@@ -670,6 +720,216 @@ async function sendChat() {
   if (failed) say('error', 'The model did not answer: ' + failed);
 }
 
+// ───────────────────────── Gaia with tools ─────────────────────────
+// One socket is one conversation; the server keeps its memory (see agent.rs).
+let agentWs = null;
+let agentTurns = 0;   // questions answered on this socket
+let run = null;       // the question being answered: { box, text, steps, said, thinking }
+
+function pinned() { const b = $('ai-messages'); return b.scrollHeight - b.scrollTop - b.clientHeight < 80; }
+function addToChat(node) {
+  const b = $('ai-messages'), stick = pinned();
+  b.append(node);
+  if (stick) b.scrollTop = b.scrollHeight;
+  return node;
+}
+
+function agentSocket() {
+  return new Promise((resolve, reject) => {
+    if (agentWs && agentWs.readyState === WebSocket.OPEN) { resolve(agentWs); return; }
+    const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/agent?token=' + q(TOKEN));
+    let opened = false;
+    ws.onopen = () => {
+      opened = true;
+      if (agentTurns > 0) addToChat(el('div', 'faintnote', 'Reconnected to the IDE server. Gaia starts this conversation afresh; she no longer has the earlier messages.'));
+      agentTurns = 0;
+      agentWs = ws;
+      resolve(ws);
+    };
+    ws.onmessage = e => { let j; try { j = JSON.parse(e.data); } catch { return; } onAgent(j); };
+    ws.onclose = () => {
+      if (agentWs === ws) agentWs = null;
+      if (!opened) { reject(new Error('could not reach the IDE server')); return; }
+      if (run) { say('error', 'The connection to the IDE server closed before Gaia finished.'); endRun(); }
+    };
+  });
+}
+
+async function sendAgent() {
+  const input = $('ai-input');
+  const text = input.value.trim();
+  if (!text || run || aborter) return;
+  if (!workspace) { say('error', 'Open a workspace folder first.'); return; }
+  let ws;
+  try { ws = await agentSocket(); } catch (e) { say('error', e.message); return; }
+  input.value = '';
+  say('user', text);
+  run = { box: null, text: '', steps: new Map(), said: false, thinking: null };
+  $('ai-stop').disabled = false;
+  $('ai-send').disabled = true;
+  const ask = { t: 'ask', text, model: $('model').value, workspace, open: null, selection: null };
+  const f = current && files.get(current);
+  if (f && $('ctx-file').checked) {
+    ask.open = current;
+    const sel = editor.getSelection();
+    if (sel && !sel.isEmpty()) ask.selection = f.model.getValueInRange(sel).slice(0, 8000);
+  }
+  run.thinking = addToChat(el('div', 'faintnote', 'Gaia is thinking…'));
+  ws.send(JSON.stringify(ask));
+}
+
+function closeBox() {
+  if (!run || !run.box) return;
+  if (run.text.trim()) { renderAnswer(run.box, run.text); run.said = true; } else run.box.remove();
+  run.box = null;
+  run.text = '';
+}
+
+function endRun() {
+  closeBox();
+  if (run && run.thinking) run.thinking.remove();
+  for (const step of run ? run.steps.values() : []) {
+    if (step.classList.contains('wait') || step.classList.contains('busy')) {
+      step.classList.remove('wait', 'busy');
+      step.querySelector('.ico').textContent = '–';
+      const ask = step.querySelector('.ask');
+      if (ask) ask.remove();
+    }
+  }
+  run = null;
+  $('ai-stop').disabled = true;
+  $('ai-send').disabled = false;
+}
+
+function onAgent(j) {
+  if (!run) return;
+  if (run.thinking && j.t !== 'turn') { run.thinking.remove(); run.thinking = null; }
+  if (j.t === 'delta') {
+    if (!run.box) run.box = say('assistant', '');
+    const stick = pinned();
+    run.text += j.text;
+    run.box.textContent = run.text;
+    if (stick) $('ai-messages').scrollTop = $('ai-messages').scrollHeight;
+  } else if (j.t === 'turn') {
+    closeBox();
+    if (!run.thinking) run.thinking = addToChat(el('div', 'faintnote', 'Gaia is thinking…'));
+  } else if (j.t === 'tool') {
+    closeBox();
+    run.steps.set(j.id, addToChat(stepRow(j)));
+  } else if (j.t === 'result') {
+    const step = run.steps.get(j.id);
+    if (step) finishStep(step, j);
+    if (j.proposal) addToChat(proposalCard(j.proposal));
+  } else if (j.t === 'error') {
+    closeBox();
+    say('error', j.error);
+  } else if (j.t === 'done') {
+    agentTurns++;
+    const quiet = j.how === 'finished' && !run.said && !run.text.trim();
+    const midCommand = Array.from(run.steps.values()).some(s => s.classList.contains('busy') && s.dataset.tool === 'run_command');
+    endRun();
+    if (j.how === 'stopped') addToChat(el('div', 'faintnote', midCommand ? 'Stopped. The command that was running was ended, with everything it had started.' : 'Stopped.'));
+    else if (quiet) addToChat(el('div', 'faintnote', 'Gaia finished without saying anything. Ask again, or try another model.'));
+    const facts = factsLine(j.did);
+    if (facts) addToChat(facts);
+  }
+}
+
+// What the run really did, counted by the IDE and not by the model. A small
+// model will sometimes say "the tests pass" or "the change was applied" when
+// neither is so; this line is the check on that.
+function factsLine(did) {
+  if (!did || !(did.proposed || did.commands.length || did.refused || did.failed)) return null;
+  const n = (count, one, many) => count + ' ' + (count === 1 ? one : many);
+  const parts = [];
+  if (did.proposed) parts.push(n(did.proposed, 'change', 'changes') + ' proposed — none is in the file until you click apply');
+  for (const c of did.commands) {
+    const cmd = c.command.length > 60 ? c.command.slice(0, 57) + '…' : c.command;
+    parts.push('ran ' + cmd + ' → ' + (c.exit === 0 ? 'exit code 0 (succeeded)' : c.exit === null ? 'ended by a signal' : 'exit code ' + c.exit + ' (failed)'));
+  }
+  if (did.refused) parts.push(n(did.refused, 'step', 'steps') + ' you did not allow');
+  if (did.failed) parts.push(n(did.failed, 'step', 'steps') + ' failed');
+  const line = el('div', 'facts');
+  line.append(el('b', '', 'What actually happened: '), document.createTextNode(parts.join(' · ') + '.'));
+  return line;
+}
+
+function stepRow(j) {
+  const step = el('div', 'step ' + (j.ask ? 'wait' : 'busy'));
+  step.dataset.tool = j.name;
+  const head = el('div', 'head');
+  const isCommand = j.name === 'run_command';
+  head.append(el('span', 'ico', j.ask ? '?' : '…'), el('span', 'what', (isCommand ? '$ ' : '') + j.summary));
+  step.append(head);
+  if (j.ask) {
+    const ask = el('div', 'ask');
+    const answer = (msg, label) => {
+      if (agentWs && agentWs.readyState === WebSocket.OPEN) agentWs.send(JSON.stringify(msg));
+      ask.remove();
+      step.classList.remove('wait');
+      step.classList.add('busy');
+      head.querySelector('.ico').textContent = label;
+    };
+    const yes = el('button', 'btn', isCommand ? 'run it' : 'allow');
+    const no = el('button', 'btn quiet', isCommand ? "don't run" : "don't allow");
+    const always = el('button', 'btn quiet', isCommand ? 'run every command in this chat' : 'allow every call in this chat');
+    always.title = isCommand
+      ? 'Gaia will run any command she chooses without asking, until you press clear or reload.'
+      : 'Gaia will call any squirrel tool she chooses without asking, until you press clear or reload.';
+    yes.addEventListener('click', () => answer({ t: 'allow', id: j.id }, '…'));
+    no.addEventListener('click', () => answer({ t: 'deny', id: j.id }, '…'));
+    always.addEventListener('click', () => answer({ t: 'allow', id: j.id, always: true }, '…'));
+    ask.append(el('span', '', isCommand ? 'Gaia wants to run this command.' : 'Gaia wants to call this squirrel tool.'), yes, no, always);
+    step.append(ask);
+    requestAnimationFrame(() => yes.focus({ preventScroll: true }));
+  }
+  return step;
+}
+
+function finishStep(step, j) {
+  const stick = pinned();
+  const ask = step.querySelector('.ask');
+  if (ask) ask.remove();
+  step.classList.remove('wait', 'busy');
+  step.classList.add(j.ok ? 'ok' : 'bad');
+  step.querySelector('.ico').textContent = j.ok ? '✓' : '✗';
+  const text = (j.text || '').trim();
+  const lines = text ? text.split('\n').length : 0;
+  if (lines === 1 && text.length <= 200) {
+    step.append(el('div', 'line', text));
+  } else if (lines) {
+    const details = el('details');
+    details.append(el('summary', '', j.ok ? lines + ' lines' : text.split('\n')[0].slice(0, 160)), el('pre', '', text));
+    step.append(details);
+  }
+  if (stick) $('ai-messages').scrollTop = $('ai-messages').scrollHeight;
+}
+
+// A change Gaia proposed with edit_file or create_file. Nothing is written
+// until the user applies it and then saves.
+function proposalCard(p) {
+  const card = el('div', 'proposal');
+  const isNew = p.whole !== undefined;
+  const shown = workspace && p.file.startsWith(workspace + '/') ? p.file.slice(workspace.length + 1) : p.file;
+  card.append(el('div', 'title', (isNew ? 'New file: ' : 'Change to ') + shown));
+  const pre = el('pre');
+  const lines = (text, cls, mark) => text.replace(/\n$/, '').split('\n').forEach(l => pre.append(el('span', cls, mark + ' ' + l)));
+  if (isNew) lines(p.whole, 'add', '+'); else { lines(p.old, 'del', '-'); lines(p.fresh, 'add', '+'); }
+  const bar = el('div', 'bar');
+  const apply = el('button', 'btn ai', isNew ? 'create ' + baseName(p.file) : 'apply to ' + baseName(p.file));
+  const note = el('span', 'lang', isNew ? 'not created yet' : 'not applied yet');
+  apply.addEventListener('click', async () => {
+    apply.disabled = true;
+    const result = await applyEdit(p);
+    if (result.created) { apply.textContent = 'created'; note.textContent = 'the new file is on disk and open in the editor'; }
+    else if (result.ok) { apply.textContent = 'applied'; note.textContent = 'review it, then Ctrl+S to save · Ctrl+Z undoes it'; }
+    else { apply.disabled = false; note.textContent = result.why; note.style.color = 'var(--red)'; }
+  });
+  bar.append(apply, note);
+  card.append(pre, bar);
+  return card;
+}
+
 // Turn ``` blocks into boxes with buttons; everything else stays plain text.
 function renderAnswer(box, text) {
   text = text.trim();
@@ -689,7 +949,7 @@ function renderAnswer(box, text) {
       b.addEventListener('click', async () => {
         b.disabled = true;
         const result = await applyEdit(edit);
-        b.textContent = result.ok ? 'applied — review, then Ctrl+S' : result.why;
+        b.textContent = result.created ? 'created' : result.ok ? 'applied — review, then Ctrl+S' : result.why;
         if (!result.ok) { b.disabled = false; b.classList.remove('ai'); b.classList.add('quiet'); }
       });
       bar.append(b);
@@ -726,6 +986,16 @@ async function applyEdit(edit) {
   if (!workspace) return { ok: false, why: 'no workspace open' };
   const path = edit.file.startsWith('/') ? edit.file : workspace + '/' + edit.file;
   let f = await openFile(path, true);
+  if (!f && edit.whole !== undefined && edit.whole.trim() !== '') {
+    // A whole new file the user chose to create: write it as it is.
+    try {
+      await api('/api/fs/write', { body: { path, content: edit.whole.endsWith('\n') ? edit.whole : edit.whole + '\n' } });
+    } catch (e) {
+      return { ok: false, why: 'cannot create: ' + e.message };
+    }
+    setWorkspace(workspace);
+    return (await openFile(path, true)) ? { ok: true, created: true } : { ok: false, why: 'created, but it cannot be opened' };
+  }
   if (!f) {
     if (edit.whole === undefined && edit.old.trim() !== '') return { ok: false, why: 'file not found: ' + edit.file };
     try {
@@ -893,10 +1163,20 @@ function wire() {
   });
 
   $('ai-send').addEventListener('click', sendChat);
-  $('ai-stop').addEventListener('click', () => aborter && aborter.abort());
-  $('ai-clear').addEventListener('click', () => { chat = []; $('ai-messages').replaceChildren(); });
+  $('ai-stop').addEventListener('click', () => {
+    if (run && agentWs && agentWs.readyState === WebSocket.OPEN) agentWs.send(JSON.stringify({ t: 'stop' }));
+    else if (aborter) aborter.abort();
+  });
+  $('ai-clear').addEventListener('click', () => {
+    if (run || aborter) return; // stop first
+    chat = [];
+    agentTurns = 0;
+    if (agentWs && agentWs.readyState === WebSocket.OPEN) agentWs.send(JSON.stringify({ t: 'reset' }));
+    $('ai-messages').replaceChildren();
+  });
+  $('use-tools').addEventListener('change', e => { store.set('tools', e.target.checked ? '1' : '0'); fillModels(); });
   $('ai-input').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendChat(); } });
-  $('model').addEventListener('change', e => store.set('model', e.target.value));
+  $('model').addEventListener('change', e => store.set(toolsOn() ? 'model-tools' : 'model', e.target.value));
   $('term-new').addEventListener('click', newTerminal);
 
   // Keys that work anywhere outside the terminal (the shell keeps its own Ctrl keys).
@@ -928,7 +1208,7 @@ async function start() {
   const saved = store.get('workspace');
   await setWorkspace(asked || (saved && underRoot(saved) ? saved : roots[0]) || '/');
   startEditor();
-  say('system', 'Gaia is here. Models run on this device' + (G.ollama ? ' (' + G.ollama.replace('http://', '') + ')' : '') + '.\nOpen a file and ask about it, or ask for a change — edits come back as blocks you apply with one click and undo with Ctrl+Z.');
+  say('system', 'Gaia is here. Models run on this device' + (G.ollama ? ' (' + G.ollama.replace('http://', '') + ')' : '') + '.\nWith tools on, she reads and searches this workspace herself, proposes edits for you to apply, and asks before running any command. Nothing is written until you apply a change and save.');
   loadModels();
   newTerminal();
 }
