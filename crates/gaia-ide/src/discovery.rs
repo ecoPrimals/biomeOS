@@ -38,7 +38,12 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Look for Forgejo, Ollama and the primals.
 pub async fn discover_services(cfg: &Config) -> ServiceRegistry {
     let (forge_url, ollama_url) = tokio::join!(
-        find("Forgejo", cfg.forge.as_deref(), FORGE_PORTS, "/api/v1/version"),
+        find(
+            "Forgejo",
+            cfg.forge.as_deref(),
+            FORGE_PORTS,
+            "/api/v1/version"
+        ),
         find("Ollama", cfg.ollama.as_deref(), OLLAMA_PORTS, "/api/tags"),
     );
     let primals = primal_sockets();
@@ -127,7 +132,8 @@ async fn probe_http(url: &str) -> bool {
     };
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let request = format!("GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
+    let request =
+        format!("GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
     if stream.write_all(request.as_bytes()).await.is_err() {
         return false;
     }

@@ -144,8 +144,14 @@ impl Config {
             .into_iter()
             .map(|n| {
                 // A name given with its own port is taken as written.
-                let has_port = n.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok());
-                if has_port { n } else { format!("{n}:{}", self.port) }
+                let has_port = n
+                    .rsplit_once(':')
+                    .is_some_and(|(_, p)| p.parse::<u16>().is_ok());
+                if has_port {
+                    n
+                } else {
+                    format!("{n}:{}", self.port)
+                }
             })
             .collect()
     }

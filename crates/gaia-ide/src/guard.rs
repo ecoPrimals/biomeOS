@@ -61,7 +61,11 @@ pub async fn guard(
         .unwrap_or("")
         .to_string();
 
-    if !state.allowed_hosts.iter().any(|h| h.eq_ignore_ascii_case(&host)) {
+    if !state
+        .allowed_hosts
+        .iter()
+        .any(|h| h.eq_ignore_ascii_case(&host))
+    {
         warn!("refused {peer}: host name {host:?} is not this server");
         return refuse(
             StatusCode::MISDIRECTED_REQUEST,
@@ -69,13 +73,20 @@ pub async fn guard(
         );
     }
 
-    if let Some(origin) = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+    if let Some(origin) = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+    {
         let same = origin
             .strip_prefix("http://")
             .is_some_and(|o| o.eq_ignore_ascii_case(&host));
         if !same {
             warn!("refused {peer}: request from another site ({origin})");
-            return refuse(StatusCode::FORBIDDEN, "requests from other sites are refused");
+            return refuse(
+                StatusCode::FORBIDDEN,
+                "requests from other sites are refused",
+            );
         }
     }
 
@@ -124,7 +135,10 @@ fn same(a: &str, b: &str) -> bool {
     if a.len() != b.len() {
         return false;
     }
-    a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    a.bytes()
+        .zip(b.bytes())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
 }
 
 fn refuse(status: StatusCode, why: &str) -> Response {
@@ -153,7 +167,12 @@ mod tests {
 
     #[test]
     fn only_the_page_and_public_reads_are_open() {
-        for open in ["/", "/api/status", "/vendor/monaco/vs/loader.js", "/gaia/identity"] {
+        for open in [
+            "/",
+            "/api/status",
+            "/vendor/monaco/vs/loader.js",
+            "/gaia/identity",
+        ] {
             assert!(is_public(open), "{open}");
         }
         for closed in [
@@ -179,12 +198,18 @@ mod tests {
             }
             b.body(axum::body::Body::empty()).unwrap()
         };
-        assert_eq!(presented(&build("/x", Some(TOKEN_HEADER), "t1")).as_deref(), Some("t1"));
+        assert_eq!(
+            presented(&build("/x", Some(TOKEN_HEADER), "t1")).as_deref(),
+            Some("t1")
+        );
         assert_eq!(
             presented(&build("/x", Some("authorization"), "Bearer t2")).as_deref(),
             Some("t2")
         );
-        assert_eq!(presented(&build("/x?cwd=/a&token=t3", None, "")).as_deref(), Some("t3"));
+        assert_eq!(
+            presented(&build("/x?cwd=/a&token=t3", None, "")).as_deref(),
+            Some("t3")
+        );
         assert_eq!(presented(&build("/x?cwd=/a", None, "")), None);
     }
 }

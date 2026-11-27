@@ -117,7 +117,11 @@ mod unix {
                 return;
             }
         };
-        info!("terminal: {shell} started in {} (pid {:?})", cwd.display(), child.id());
+        info!(
+            "terminal: {shell} started in {} (pid {:?})",
+            cwd.display(),
+            child.id()
+        );
 
         let (mut from_shell, mut to_shell) = pty.into_split();
         let mut buf = vec![0u8; 16 * 1024];
