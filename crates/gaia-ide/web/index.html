@@ -15,6 +15,7 @@
   --tree-w:270px;--ai-w:400px;--term-h:260px;
 }
 *{margin:0;padding:0;box-sizing:border-box}
+[hidden]{display:none!important}
 html,body{height:100%;overflow:hidden;font-family:var(--mono);font-size:13px;background:var(--bg);color:var(--fg)}
 button,input,select,textarea{font-family:inherit;font-size:inherit;color:inherit}
 button{cursor:pointer}
@@ -46,8 +47,34 @@ button{cursor:pointer}
 
 /* TREE */
 #tree{width:var(--tree-w);flex-shrink:0;display:flex;flex-direction:column;background:var(--surface);min-width:0}
+#side-tabs{display:flex;flex-shrink:0;border-bottom:1px solid var(--border)}
+#side-tabs button{flex:1;background:none;border:none;border-bottom:2px solid transparent;color:var(--dim);padding:5px 6px;white-space:nowrap}
+#side-tabs button:hover{color:var(--fg)}
+#side-tabs button.active{color:var(--fg);border-bottom-color:var(--cyan)}
+#changes-count{color:var(--gold)}
+#files-view,#changes-view{flex:1;display:flex;flex-direction:column;min-height:0}
 #quick{margin:6px;padding:4px 8px;background:var(--bg);border:1px solid var(--border);border-radius:4px}
-#tree-body{flex:1;overflow:auto;padding-bottom:12px}
+#tree-body,#changes-body{flex:1;overflow:auto;padding-bottom:12px}
+#branch-line{display:flex;gap:8px;align-items:baseline;padding:7px 10px 5px;color:var(--dim);white-space:nowrap;overflow:hidden}
+#branch-line b{color:var(--green);overflow:hidden;text-overflow:ellipsis}
+#commit-msg{margin:0 6px;min-height:52px;max-height:160px;resize:vertical;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:6px 8px;line-height:1.4}
+#commit-bar{display:flex;gap:6px;padding:6px;align-items:center}
+.sect{padding:8px 10px 3px;color:var(--dim);font-size:12px;white-space:normal}
+.row .st{width:12px;flex-shrink:0;text-align:center;font-weight:700}
+.st-M,.st-T{color:var(--gold)} .st-A{color:var(--green)} .st-D,.st-U{color:var(--red)} .st-R,.st-C{color:var(--cyan)}
+.row .act{margin-left:auto;flex-shrink:0;background:none;border:1px solid var(--border);border-radius:3px;color:var(--dim);padding:0 6px;visibility:hidden}
+.row:hover .act,.row .act:focus-visible{visibility:visible}
+.row .act:hover{color:var(--fg);border-color:var(--dim)}
+.row.file.changed .name{color:var(--gold)}
+.row.file.fresh .name{color:var(--green)}
+.row.changed .name::after,.row.fresh .name::after{content:' ●';font-size:9px;vertical-align:1px}
+.row.changed .name::after{color:var(--gold)}
+.row.fresh .name::after{color:var(--green)}
+#menu{position:fixed;z-index:60;display:none;min-width:200px;padding:4px;background:var(--surface);border:1px solid var(--border);border-radius:6px;box-shadow:0 8px 28px rgba(0,0,0,.55)}
+#menu button{display:block;width:100%;text-align:left;background:none;border:none;border-radius:4px;padding:4px 10px;white-space:nowrap}
+#menu button:hover,#menu button:focus-visible{background:rgba(88,166,255,.16)}
+#menu button.danger{color:var(--red)}
+#menu hr{border:none;border-top:1px solid var(--border);margin:4px 0}
 .row{display:flex;align-items:center;gap:5px;padding:2px 8px;white-space:nowrap;cursor:pointer;border-radius:3px;margin:0 3px}
 .row:hover{background:rgba(88,166,255,.09)}
 .row.active{background:rgba(88,166,255,.18);color:var(--cyan)}
@@ -70,7 +97,13 @@ button{cursor:pointer}
 .tab .close{color:var(--dim);padding:0 3px;border-radius:3px}
 .tab .close:hover{color:var(--red);background:rgba(248,81,73,.15)}
 #editor-wrap{flex:1;position:relative;min-height:0}
-#editor-container{position:absolute;inset:0}
+#editor-container{position:absolute;inset:0;z-index:0}
+#diff-wrap{position:absolute;inset:0;z-index:3;display:flex;flex-direction:column;background:var(--bg)}
+#diff-bar{display:flex;align-items:center;gap:10px;padding:3px 10px;flex-shrink:0;color:var(--dim);background:var(--surface);border-bottom:1px solid var(--border);white-space:nowrap;overflow:hidden}
+#diff-bar b{color:var(--cyan)}
+#diff-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+#diff-bar .btn{padding:1px 9px;flex-shrink:0}
+#diff-host{flex:1;min-height:0}
 #welcome{position:absolute;inset:0;background:var(--bg);padding:48px;overflow:auto;line-height:1.8;z-index:2}
 #welcome h1{color:var(--green);font-size:22px;margin-bottom:10px}
 #welcome h2{color:var(--gold);font-size:14px;margin:22px 0 6px}
@@ -153,6 +186,7 @@ button{cursor:pointer}
   <button class="btn quiet" id="btn-up" title="Open the parent folder">↑ up</button>
   <button class="btn quiet" id="btn-new" title="New file in this workspace">+ file</button>
   <button class="btn" id="btn-save" title="Save (Ctrl+S)" disabled>save</button>
+  <button class="btn quiet" id="btn-diff" title="Compare the open file with its last commit" disabled>⇄ diff</button>
   <span class="spacer"></span>
   <span class="pill" id="pill-engine" title="Local model engine"><span class="led" id="led-engine"></span><span id="engine-text">engine: —</span></span>
   <span class="pill" id="pill-primals" title="biomeOS sockets live on this device">sockets: —</span>
@@ -160,8 +194,25 @@ button{cursor:pointer}
 
 <div id="main">
   <aside id="tree">
-    <input id="quick" type="text" spellcheck="false" placeholder="find a file… (Ctrl+P)" aria-label="Find a file by name">
-    <div id="tree-body"></div>
+    <div id="side-tabs">
+      <button id="tab-files" class="active" title="The files in this workspace. Right-click one to rename, move or delete it.">files</button>
+      <button id="tab-changes" title="What has changed since the last commit (git)">changes<span id="changes-count"></span></button>
+    </div>
+    <div id="files-view">
+      <input id="quick" type="text" spellcheck="false" placeholder="find a file… (Ctrl+P)" aria-label="Find a file by name">
+      <div id="tree-body"></div>
+    </div>
+    <div id="changes-view" hidden>
+      <div id="branch-line"></div>
+      <textarea id="commit-msg" spellcheck="true" placeholder="What changed? (Ctrl+Enter commits what is staged)" aria-label="Commit message"></textarea>
+      <div id="commit-bar">
+        <button class="btn" id="btn-commit" disabled>commit</button>
+        <button class="btn quiet" id="btn-stage-all" title="Put every change in the next commit" disabled>stage all</button>
+        <span class="spacer"></span>
+        <button class="btn quiet" id="btn-git-refresh" title="Look again">↻</button>
+      </div>
+      <div id="changes-body"></div>
+    </div>
   </aside>
   <div class="split-v" id="split-tree"></div>
 
@@ -169,12 +220,18 @@ button{cursor:pointer}
     <div id="tabbar"></div>
     <div id="editor-wrap">
       <div id="editor-container"></div>
+      <div id="diff-wrap" hidden>
+        <div id="diff-bar"><b id="diff-name"></b><span id="diff-title"></span><button class="btn quiet" id="diff-close" title="Back to the plain editor">close diff</button></div>
+        <div id="diff-host"></div>
+      </div>
       <div id="welcome">
         <h1>🌿 Gaia IDE</h1>
         <p>Your editor, on your hardware. This page loads nothing from the internet. Files and terminals stay on this device; chat goes only to the model engine shown at the top right.</p>
         <h2>Start</h2>
         <p>Pick a file in the tree on the left, or press <kbd>Ctrl+P</kbd> and type part of its name.</p>
         <p>Double-click a folder to make it the workspace. <span class="dim">New terminals start there.</span></p>
+        <p>Right-click a file or folder to rename, move or delete it. <span class="dim">Deleted things go to the trash, where they can be brought back.</span></p>
+        <p><b>changes</b>, at the top of the left panel, lists what differs from the last commit. Click a file there to see it side by side with what was committed; stage with <kbd>+</kbd> and commit.</p>
         <h2>Keys</h2>
         <p><kbd>Ctrl+S</kbd> save &nbsp; <kbd>Ctrl+P</kbd> find a file &nbsp; <kbd>Ctrl+I</kbd> ask Gaia &nbsp; <kbd>Ctrl+`</kbd> terminal &nbsp; <kbd>F1</kbd> editor commands</p>
         <h2>The three panels</h2>
@@ -218,6 +275,8 @@ button{cursor:pointer}
 </section>
 
 </div>
+
+<div id="menu" role="menu"></div>
 
 <div id="gate"><div class="box">
   <h2>🌿 Gaia IDE</h2>
@@ -294,6 +353,9 @@ async function setWorkspace(path) {
     $('quick').value = '';
     body.replaceChildren();
     renderEntries(listing, body, 0);
+    git = { repo: null, status: null, error: null };
+    renderChanges();
+    gitRefresh();
   } catch (e) {
     $('workspace').value = workspace || path;
     body.replaceChildren(el('div', 'note bad', 'Cannot open ' + path + ': ' + e.message));
@@ -304,8 +366,13 @@ async function setWorkspace(path) {
 const FAINT = new Set(['.git', 'target', 'node_modules', '__pycache__']);
 const MAX_ROWS = 1500;
 
+// Folders to open again as they are drawn (after part of the tree is redrawn).
+let reopen = new Set();
+
 function renderEntries(listing, container, depth) {
   const pad = (8 + depth * 14) + 'px';
+  container.dataset.listing = listing.path;
+  container.dataset.depth = depth;
   if (!listing.entries.length) {
     const n = el('div', 'note', 'empty');
     n.style.paddingLeft = pad;
@@ -319,12 +386,15 @@ function renderEntries(listing, container, depth) {
     if (FAINT.has(entry.name)) row.classList.add('faint');
     row.append(el('span', 'twist', entry.is_dir ? '▸' : ''), el('span', 'name', entry.name + (entry.is_link ? ' ↗' : '')));
     container.append(row);
+    row.addEventListener('contextmenu', e => entryMenu(e, entry, listing.path));
     if (entry.is_dir) {
       const kids = el('div');
       kids.hidden = true;
       container.append(kids);
+      row.dataset.folder = entry.path;
       row.addEventListener('click', () => toggleDir(entry.path, row, kids, depth + 1));
       row.addEventListener('dblclick', () => setWorkspace(entry.path));
+      if (reopen.delete(entry.path)) toggleDir(entry.path, row, kids, depth + 1);
     } else {
       row.dataset.file = entry.path;
       row.addEventListener('click', () => openFile(entry.path));
@@ -336,6 +406,114 @@ function renderEntries(listing, container, depth) {
     container.append(n);
   }
   markActiveRow();
+  markChangedRows();
+}
+
+// Draw one folder of the tree again, keeping the folders inside it open.
+// When that folder is not on screen, the nearest one above it that is.
+async function refreshDir(dir) {
+  let box = null;
+  for (let at = dir; ; at = parentOf(at)) {
+    box = Array.from(document.querySelectorAll('#tree-body, #tree-body div')).find(d => d.dataset.listing === at && !d.hidden);
+    if (box || at === '/' || at === workspace) break;
+  }
+  if (!box) return;
+  const open = Array.from(box.querySelectorAll('div')).filter(d => d.dataset.listing && !d.hidden).map(d => d.dataset.listing);
+  try {
+    const listing = await api('/api/fs/list?path=' + q(box.dataset.listing));
+    reopen = new Set(open);
+    box.replaceChildren();
+    renderEntries(listing, box, Number(box.dataset.depth) || 0);
+  } catch (e) {
+    box.replaceChildren(el('div', 'note bad', e.message));
+  }
+}
+
+// ───────────────────────── rename, move, delete ─────────────────────────
+function hideMenu() { $('menu').style.display = 'none'; }
+
+// items: [label, what to do, class] or null for a line between groups
+function showMenu(e, items) {
+  e.preventDefault();
+  const menu = $('menu');
+  menu.replaceChildren();
+  for (const item of items) {
+    if (!item) { menu.append(el('hr')); continue; }
+    const b = el('button', item[2] || '', item[0]);
+    b.setAttribute('role', 'menuitem');
+    b.addEventListener('click', () => { hideMenu(); item[1](); });
+    menu.append(b);
+  }
+  menu.style.display = 'block';
+  menu.style.left = Math.max(0, Math.min(e.clientX, innerWidth - menu.offsetWidth - 4)) + 'px';
+  menu.style.top = Math.max(0, Math.min(e.clientY, innerHeight - menu.offsetHeight - 4)) + 'px';
+  menu.firstElementChild.focus();
+}
+
+function entryMenu(e, entry, dir) {
+  const copy = async () => { try { await navigator.clipboard.writeText(entry.path); } catch { say('error', 'Could not copy. The path is ' + entry.path); } };
+  const tail = [
+    null,
+    ['Rename or move…', () => renameEntry(entry, dir)],
+    ['Copy path', copy],
+    null,
+    ['Delete (to the trash)', () => deleteEntry(entry, dir), 'danger'],
+  ];
+  showMenu(e, entry.is_dir
+    ? [['New file here…', () => newFile(entry.path)], ['Open as the workspace', () => setWorkspace(entry.path)], ...tail]
+    : [['Open', () => openFile(entry.path)], ['Compare with the last commit', async () => { const f = await openFile(entry.path); if (f) showDiff(entry.path, f); }], ...tail]);
+}
+
+// Open files that are this entry or lie inside it.
+function openUnder(path) { return Array.from(files.keys()).filter(p => p === path || p.startsWith(path + '/')); }
+function fromWorkspace(path) { return workspace && path.startsWith(workspace + '/') ? path.slice(workspace.length + 1) : path; }
+
+async function renameEntry(entry, dir) {
+  const affected = openUnder(entry.path);
+  const unsaved = affected.filter(p => isModified(files.get(p)));
+  if (unsaved.length) {
+    alert('Save or close ' + unsaved.map(baseName).join(', ') + ' first.\n\n' + (unsaved.length === 1 ? 'It has' : 'They have') + ' changes that are not saved, and a rename would lose track of them.');
+    return;
+  }
+  const was = fromWorkspace(entry.path);
+  const answer = prompt('Rename or move ' + entry.name + '.\n\nNew path, from ' + workspace + ':', was);
+  if (answer === null) return;
+  const wanted = answer.trim().replace(/\/+$/, '');
+  if (!wanted || wanted === was) return;
+  const to = wanted.startsWith('/') ? wanted : workspace + '/' + wanted;
+  let done;
+  try {
+    done = await api('/api/fs/rename', { body: { from: entry.path, to } });
+  } catch (e) {
+    say('error', 'Could not rename ' + entry.name + ': ' + e.message);
+    return;
+  }
+  // Open files follow it to their new names.
+  const moved = p => done.to + p.slice(entry.path.length);
+  const shown = current && affected.includes(current) ? moved(current) : null;
+  for (const p of affected) closeFile(p, true);
+  await refreshDir(dir);
+  if (parentOf(done.to) !== dir) await refreshDir(parentOf(done.to));
+  for (const p of affected) if (moved(p) !== shown) await openFile(moved(p), true);
+  if (shown) await openFile(shown, true);
+  gitSoon();
+}
+
+async function deleteEntry(entry, dir) {
+  const affected = openUnder(entry.path);
+  const unsaved = affected.filter(p => isModified(files.get(p)));
+  let ask = 'Move ' + entry.name + (entry.is_dir && !entry.is_link ? ' and everything in it' : '') + ' to the trash?\n\nIt can be brought back from the trash in the file manager.';
+  if (unsaved.length) ask += '\n\nChanges not saved yet will be lost: ' + unsaved.map(baseName).join(', ');
+  if (!confirm(ask)) return;
+  try {
+    await api('/api/fs/delete', { body: { path: entry.path } });
+  } catch (e) {
+    say('error', 'Could not delete ' + entry.name + ': ' + e.message);
+    return;
+  }
+  for (const p of affected) closeFile(p, true);
+  await refreshDir(dir);
+  gitSoon();
 }
 
 async function toggleDir(path, row, kids, depth) {
@@ -353,6 +531,27 @@ async function toggleDir(path, row, kids, depth) {
 
 function markActiveRow() {
   document.querySelectorAll('#tree-body .row.file').forEach(r => r.classList.toggle('active', r.dataset.file === current));
+}
+
+// Colour the tree by what git says: gold for changed, green for new.
+function markChangedRows() {
+  const kinds = new Map();
+  if (git.status) {
+    for (const c of git.status.files) kinds.set(changeAbs(c), c.unstaged === '?' || c.staged === 'A' ? 'fresh' : 'changed');
+  }
+  const paths = Array.from(kinds.keys());
+  document.querySelectorAll('#tree-body .row').forEach(r => {
+    const p = r.dataset.file || r.dataset.folder;
+    let kind = p && kinds.get(p);
+    if (p && !kind) {
+      // Inside a new folder git lists only as a folder; or a folder with changes in it.
+      const above = paths.find(x => kinds.get(x) === 'fresh' && p.startsWith(x + '/'));
+      if (above) kind = 'fresh';
+      else if (r.dataset.folder && paths.some(x => x.startsWith(p + '/'))) kind = 'changed';
+    }
+    r.classList.toggle('changed', kind === 'changed');
+    r.classList.toggle('fresh', kind === 'fresh');
+  });
 }
 
 // quick open
@@ -407,8 +606,10 @@ function isModified(f) { return f.model.getAlternativeVersionId() !== f.savedId;
 
 function refreshState() {
   const f = current && files.get(current);
-  $('welcome').hidden = !!f;
+  $('welcome').hidden = !!f || !!diffPath;
   $('btn-save').disabled = !f || !isModified(f);
+  $('btn-diff').disabled = !f && !diffPath;
+  $('btn-diff').classList.toggle('quiet', !diffPath);
   for (const [, file] of files) file.tab.classList.toggle('modified', isModified(file));
   if (!f) {
     $('st-path').textContent = 'no file open';
@@ -460,6 +661,7 @@ async function openFile(path, quiet) {
 function showFile(path) {
   const f = files.get(path);
   if (!f) return;
+  closeDiff();
   const old = current && files.get(current);
   if (old) old.view = editor.saveViewState();
   current = path;
@@ -472,10 +674,11 @@ function showFile(path) {
   refreshState();
 }
 
-function closeFile(path) {
+function closeFile(path, withoutAsking) {
   const f = files.get(path);
   if (!f) return;
-  if (isModified(f) && !confirm(baseName(path) + ' has changes that are not saved.\n\nClose it and lose them?')) return;
+  if (!withoutAsking && isModified(f) && !confirm(baseName(path) + ' has changes that are not saved.\n\nClose it and lose them?')) return;
+  if (diffPath === path) closeDiff();
   const order = Array.from(files.keys());
   const next = order[order.indexOf(path) + 1] || order[order.indexOf(path) - 1] || null;
   f.tab.remove();
@@ -500,6 +703,7 @@ async function saveFile(path, overwrite) {
     f.mtime = done.mtime;
     f.savedId = versionSent;
     refreshState();
+    gitSoon();
     return true;
   } catch (e) {
     if (e.status === 409) {
@@ -513,11 +717,12 @@ async function saveFile(path, overwrite) {
   }
 }
 
-async function newFile() {
+async function newFile(folder) {
   if (!workspace) return;
-  const name = prompt('New file, relative to ' + workspace + ':', '');
+  const base = typeof folder === 'string' ? folder : workspace;
+  const name = prompt('New file, relative to ' + base + ':', '');
   if (!name || !name.trim()) return;
-  const path = name.startsWith('/') ? name.trim() : workspace + '/' + name.trim();
+  const path = name.startsWith('/') ? name.trim() : base + '/' + name.trim();
   try {
     await api('/api/fs/read?path=' + q(path));
     await openFile(path); // already there: just open it
@@ -527,11 +732,193 @@ async function newFile() {
   }
   try {
     await api('/api/fs/write', { body: { path, content: '' } });
-    await setWorkspace(workspace);
+    await refreshDir(parentOf(path));
     await openFile(path);
+    gitSoon();
   } catch (e) {
     say('error', 'Cannot create ' + path + ': ' + e.message);
   }
+}
+
+// ───────────────────────── diff view ─────────────────────────
+// The last commit on the left, the file as it is now on the right. The
+// right side is the open file itself, so it can be edited and saved there.
+let diffEditor = null, diffPath = null, diffSeq = 0, diffOwned = [];
+
+async function showDiff(path, f) {
+  if (!editor) return;
+  const seq = ++diffSeq;
+  let data;
+  try {
+    data = await api('/api/git/committed?path=' + q(path));
+  } catch (e) {
+    say('error', 'Cannot compare ' + baseName(path) + ': ' + e.message);
+    return;
+  }
+  if (seq !== diffSeq) return;
+  if (!data.repo) {
+    say('error', baseName(path) + ' is not in a git repository, so there is no commit to compare it with.');
+    return;
+  }
+  if (f && !files.has(path)) return; // closed while this was loading
+  closeDiff();
+  if (!diffEditor) {
+    diffEditor = monaco.editor.createDiffEditor($('diff-host'), {
+      theme: 'gaia-dark',
+      fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--mono'),
+      fontSize: 14, automaticLayout: true, scrollBeyondLastLine: false,
+      originalEditable: false, renderSideBySide: true, minimap: { enabled: false },
+    });
+    diffEditor.getModifiedEditor().addAction({ id: 'gaia-save', label: 'Gaia: Save File', keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS], run: () => saveFile() });
+  }
+  const lang = f ? f.model.getLanguageId() : undefined;
+  const original = monaco.editor.createModel(data.content === null ? '' : data.content, lang);
+  const modified = f ? f.model : monaco.editor.createModel('', lang);
+  diffOwned = f ? [original] : [original, modified];
+  $('diff-wrap').hidden = false;
+  diffEditor.setModel({ original, modified });
+  diffEditor.updateOptions({ readOnly: !f });
+  diffPath = path;
+  $('diff-name').textContent = baseName(path);
+  $('diff-title').textContent = data.content === null ? 'new: none of it is committed yet'
+    : !f ? 'deleted: this is what the last commit holds'
+    : 'red: the last commit · green: the file now, which you can edit here';
+  $('diff-title').title = path;
+  refreshState();
+}
+
+function closeDiff() {
+  diffSeq++;
+  if (!diffPath) return;
+  diffPath = null;
+  $('diff-wrap').hidden = true;
+  diffEditor.setModel(null);
+  for (const m of diffOwned) m.dispose();
+  diffOwned = [];
+  refreshState();
+  if (editor && current) editor.focus();
+}
+
+// ───────────────────────── changes (git) ─────────────────────────
+let git = { repo: null, status: null, error: null };
+let gitTimer = null, gitSeq = 0;
+
+function gitSoon(ms) { clearTimeout(gitTimer); gitTimer = setTimeout(gitRefresh, ms || 250); }
+
+async function gitRefresh() {
+  if (!workspace) return;
+  const seq = ++gitSeq;
+  let next;
+  try {
+    const data = await api('/api/git/status?path=' + q(workspace));
+    next = { repo: data.repo || null, status: data.status || null, error: null };
+  } catch (e) {
+    next = { repo: null, status: null, error: e.message };
+  }
+  if (seq !== gitSeq) return;
+  git = next;
+  renderChanges();
+  markChangedRows();
+}
+
+function changeAbs(c) { return git.repo + '/' + c.path.replace(/\/$/, ''); }
+
+const CHANGE_WORD = { M: 'changed', A: 'new', D: 'deleted', R: 'renamed', C: 'copied', T: 'changed kind', U: 'in conflict', '?': 'new, not tracked by git yet' };
+
+function renderChanges() {
+  const body = $('changes-body'), line = $('branch-line');
+  body.replaceChildren();
+  line.replaceChildren();
+  const list = git.status ? git.status.files : [];
+  const staged = list.filter(c => c.staged !== '.' && !c.conflict);
+  const unstaged = list.filter(c => c.unstaged !== '.' || c.conflict);
+  $('changes-count').textContent = list.length ? ' ' + list.length + (git.status.clipped ? '+' : '') : '';
+  $('btn-commit').disabled = !staged.length;
+  $('btn-commit').textContent = staged.length ? 'commit ' + staged.length + (staged.length === 1 ? ' file' : ' files') : 'commit';
+  $('btn-stage-all').disabled = !unstaged.length;
+  $('commit-msg').disabled = !git.repo;
+  if (git.error) { body.append(el('div', 'note bad', git.error)); return; }
+  if (!git.repo) { body.append(el('div', 'note', 'This folder is not in a git repository.')); return; }
+  const st = git.status;
+  line.title = 'Repository: ' + git.repo;
+  line.append(el('b', '', st.branch || 'no branch checked out'));
+  if (st.upstream) {
+    const ab = el('span', '', '↑' + st.ahead + ' ↓' + st.behind);
+    ab.title = st.ahead + ' commits here that ' + st.upstream + ' does not have yet; ' + st.behind + ' there that are not here. Push and pull from the terminal.';
+    line.append(ab);
+  } else {
+    line.append(el('span', '', 'follows no remote branch'));
+  }
+  if (!list.length) { body.append(el('div', 'note', 'Nothing has changed since the last commit.')); return; }
+  changeSection(body, 'Staged — these go into the next commit', staged, true);
+  changeSection(body, 'Changed', unstaged, false);
+  if (st.clipped) body.append(el('div', 'note', 'More files have changed than are listed here.'));
+}
+
+function changeSection(body, title, list, isStaged) {
+  if (!list.length) return;
+  body.append(el('div', 'sect', title + ' (' + list.length + ')'));
+  for (const c of list) {
+    const letter = c.conflict ? 'U' : isStaged ? c.staged : c.unstaged;
+    const clean = c.path.replace(/\/$/, '');
+    const isFolder = c.path.endsWith('/');
+    const row = el('div', 'row file');
+    row.title = changeAbs(c) + ' — ' + (CHANGE_WORD[letter] || letter) + (c.from ? ' (was ' + c.from + ')' : '');
+    const act = el('button', 'act', isStaged ? '−' : '+');
+    act.title = isStaged ? 'Unstage: leave it out of the next commit (the file itself is not touched)' : 'Stage: put it in the next commit';
+    act.addEventListener('click', e => { e.stopPropagation(); gitAct(isStaged ? 'unstage' : 'stage', isStaged && c.from ? [c.path, c.from] : [c.path]); });
+    row.append(
+      el('span', 'st st-' + (letter === '?' ? 'A' : letter), letter === '?' ? 'N' : letter),
+      el('span', 'name', baseName(clean) + (isFolder ? '/' : '')),
+      el('span', 'where', parentOf('/' + clean).slice(1)),
+      act);
+    if (!isFolder) row.addEventListener('click', () => openChange(c));
+    body.append(row);
+  }
+}
+
+async function openChange(c) {
+  const path = changeAbs(c);
+  const gone = c.unstaged === 'D' || (c.staged === 'D' && c.unstaged === '.');
+  if (gone) { showDiff(path, null); return; }
+  const f = await openFile(path);
+  if (f) showDiff(path, f);
+}
+
+async function gitAct(what, paths) {
+  if (!git.repo) return;
+  try {
+    await api('/api/git/' + what, { body: { repo: git.repo, paths } });
+  } catch (e) {
+    say('error', 'Could not ' + what + ': ' + e.message);
+  }
+  await gitRefresh();
+}
+
+async function gitCommit() {
+  if (!git.repo || $('btn-commit').disabled) return;
+  const message = $('commit-msg').value.trim();
+  if (!message) { $('commit-msg').focus(); return; }
+  const unsaved = Array.from(files).filter(([, f]) => isModified(f)).map(([p]) => baseName(p));
+  if (unsaved.length && !confirm('Not saved yet: ' + unsaved.join(', ') + '.\n\nA commit takes files as they are on disk, so what is not saved will not be in it.\n\nCommit anyway?')) return;
+  $('btn-commit').disabled = true;
+  try {
+    const done = await api('/api/git/commit', { body: { repo: git.repo, message } });
+    $('commit-msg').value = '';
+    say('system', 'Committed: ' + done.summary + '\nNothing was pushed; that is a line in the terminal when you want it.');
+  } catch (e) {
+    say('error', 'The commit was not made: ' + e.message);
+  }
+  await gitRefresh();
+}
+
+function showSide(which) {
+  const changes = which === 'changes';
+  $('tab-files').classList.toggle('active', !changes);
+  $('tab-changes').classList.toggle('active', changes);
+  $('files-view').hidden = changes;
+  $('changes-view').hidden = !changes;
+  if (changes) gitRefresh();
 }
 
 function startEditor() {
@@ -993,7 +1380,8 @@ async function applyEdit(edit) {
     } catch (e) {
       return { ok: false, why: 'cannot create: ' + e.message };
     }
-    setWorkspace(workspace);
+    refreshDir(parentOf(path));
+    gitSoon();
     return (await openFile(path, true)) ? { ok: true, created: true } : { ok: false, why: 'created, but it cannot be opened' };
   }
   if (!f) {
@@ -1005,7 +1393,8 @@ async function applyEdit(edit) {
     }
     f = await openFile(path, true);
     if (!f) return { ok: false, why: 'cannot open the new file' };
-    setWorkspace(workspace);
+    refreshDir(parentOf(path));
+    gitSoon();
   }
   const model = f.model;
   const text = model.getValue();
@@ -1083,7 +1472,7 @@ function newTerminal() {
   ws.onclose = () => end('terminal closed');
   ws.onerror = () => end('could not reach the terminal');
   const send = o => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(o)); };
-  term.onData(d => send({ t: 'i', d }));
+  term.onData(d => { send({ t: 'i', d }); if (d.includes('\r')) gitSoon(1500); });
   term.onResize(({ cols, rows }) => send({ t: 'r', cols, rows }));
   term.focus();
 }
@@ -1152,6 +1541,24 @@ function wire() {
   $('btn-up').addEventListener('click', () => workspace && setWorkspace(parentOf(workspace)));
   $('btn-new').addEventListener('click', newFile);
   $('btn-save').addEventListener('click', () => saveFile());
+  $('btn-diff').addEventListener('click', () => { if (diffPath) closeDiff(); else if (current) showDiff(current, files.get(current)); });
+  $('diff-close').addEventListener('click', closeDiff);
+  $('tab-files').addEventListener('click', () => showSide('files'));
+  $('tab-changes').addEventListener('click', () => showSide('changes'));
+  $('btn-git-refresh').addEventListener('click', gitRefresh);
+  $('btn-commit').addEventListener('click', gitCommit);
+  $('btn-stage-all').addEventListener('click', () => {
+    const paths = git.status ? git.status.files.filter(c => c.unstaged !== '.' || c.conflict).map(c => c.path) : [];
+    if (paths.length) gitAct('stage', paths);
+  });
+  $('commit-msg').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); gitCommit(); } });
+
+  // The right-click menu goes away on any click, key or scroll elsewhere.
+  window.addEventListener('pointerdown', e => { if (!e.target.closest || !e.target.closest('#menu')) hideMenu(); }, true);
+  window.addEventListener('blur', hideMenu);
+  window.addEventListener('resize', hideMenu);
+  $('tree-body').addEventListener('scroll', hideMenu);
+  window.addEventListener('keydown', e => { if (e.key === 'Escape') hideMenu(); });
 
   $('quick').addEventListener('input', () => { clearTimeout(quickTimer); quickTimer = setTimeout(quickSearch, 180); });
   $('quick').addEventListener('keydown', e => {

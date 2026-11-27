@@ -16,7 +16,10 @@
 //! ├──────────────────────────────────────────────────────────┤
 //! │  GET /              → the editor page (built in)         │
 //! │  GET /vendor/*      → Monaco + xterm, vendored on disk   │
-//! │  /api/fs/*          → read / write / list / find         │
+//! │  /api/fs/*          → read / write / list / find,        │
+//! │                       rename, delete (to the trash)      │
+//! │  /api/git/*         → status, committed text, stage,     │
+//! │                       unstage, commit                    │
 //! │  /api/terminal      → WebSocket to a shell on a pty      │
 //! │  /api/agent         → WebSocket: Gaia using her tools    │
 //! │  /api/models        → the engine's models, tools or not  │
@@ -52,6 +55,7 @@ mod config;
 mod discovery;
 mod filesystem;
 mod gaia_api;
+mod git;
 mod guard;
 mod ollama;
 mod proxy;
@@ -233,6 +237,14 @@ fn router(state: Arc<AppState>, vendor_dir: PathBuf) -> Router {
         )
         .route("/api/fs/list", get(filesystem::list_dir))
         .route("/api/fs/find", get(filesystem::find_files))
+        .route("/api/fs/rename", post(filesystem::rename))
+        .route("/api/fs/delete", post(filesystem::delete))
+        // What git says about it
+        .route("/api/git/status", get(git::status))
+        .route("/api/git/committed", get(git::committed))
+        .route("/api/git/stage", post(git::stage))
+        .route("/api/git/unstage", post(git::unstage))
+        .route("/api/git/commit", post(git::commit))
         .route("/api/terminal", get(terminal::terminal))
         // Gaia with tools, and which models can use them
         .route("/api/agent", get(agent::agent))
