@@ -42,6 +42,11 @@ anyhow = { workspace = true }
 
 # Utilities
 chrono = { workspace = true }
+rand = { workspace = true }
+
+# Real shell for the terminal panel (unix only; Windows builds skip the terminal)
+[target.'cfg(unix)'.dependencies]
+pty-process = { version = "0.5", features = ["async"] }
 
 [lints]
 workspace = true

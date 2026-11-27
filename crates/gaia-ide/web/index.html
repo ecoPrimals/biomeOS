@@ -1,0 +1,962 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later · Copyright 2025-2026 ecoPrimals Project -->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gaia IDE</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🌿</text></svg>">
+<link rel="stylesheet" href="/vendor/xterm/xterm.css">
+<style>
+:root{
+  --bg:#0d1117;--surface:#161b22;--border:#21262d;--fg:#c9d1d9;--dim:#8b949e;
+  --green:#3fb950;--red:#f85149;--gold:#d29922;--cyan:#58a6ff;--violet:#bc8cff;
+  --mono:'JetBrains Mono','Fira Code','DejaVu Sans Mono',ui-monospace,monospace;
+  --tree-w:270px;--ai-w:400px;--term-h:260px;
+}
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{height:100%;overflow:hidden;font-family:var(--mono);font-size:13px;background:var(--bg);color:var(--fg)}
+button,input,select,textarea{font-family:inherit;font-size:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:1px solid var(--cyan);outline-offset:-1px}
+
+#app{display:flex;flex-direction:column;height:100vh}
+
+/* TOPBAR */
+#topbar{display:flex;align-items:center;gap:10px;padding:0 10px;height:36px;flex-shrink:0;background:var(--surface);border-bottom:1px solid var(--border)}
+#topbar .logo{color:var(--green);font-weight:700;white-space:nowrap}
+#workspace{flex:1;min-width:120px;max-width:560px;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:3px 8px}
+.pill{color:var(--dim);white-space:nowrap;display:flex;align-items:center;gap:5px}
+.led{width:8px;height:8px;border-radius:50%;background:var(--red);flex-shrink:0}
+.led.on{background:var(--green)}
+.spacer{flex:1}
+.btn{background:rgba(63,185,80,.12);border:1px solid rgba(63,185,80,.3);border-radius:4px;color:var(--green);padding:3px 12px;white-space:nowrap}
+.btn:hover{background:rgba(63,185,80,.22)}
+.btn.quiet{background:none;border-color:var(--border);color:var(--dim)}
+.btn.quiet:hover{color:var(--fg);border-color:var(--dim)}
+.btn.ai{background:rgba(188,140,255,.14);border-color:rgba(188,140,255,.3);color:var(--violet)}
+.btn.ai:hover{background:rgba(188,140,255,.24)}
+.btn:disabled{opacity:.4;cursor:default}
+
+/* MAIN */
+#main{flex:1;display:flex;min-height:0}
+.split-v{width:5px;cursor:col-resize;flex-shrink:0;background:var(--border)}
+.split-h{height:5px;cursor:row-resize;flex-shrink:0;background:var(--border)}
+.split-v:hover,.split-h:hover,.dragging{background:var(--cyan)}
+
+/* TREE */
+#tree{width:var(--tree-w);flex-shrink:0;display:flex;flex-direction:column;background:var(--surface);min-width:0}
+#quick{margin:6px;padding:4px 8px;background:var(--bg);border:1px solid var(--border);border-radius:4px}
+#tree-body{flex:1;overflow:auto;padding-bottom:12px}
+.row{display:flex;align-items:center;gap:5px;padding:2px 8px;white-space:nowrap;cursor:pointer;border-radius:3px;margin:0 3px}
+.row:hover{background:rgba(88,166,255,.09)}
+.row.active{background:rgba(88,166,255,.18);color:var(--cyan)}
+.row.dir{color:var(--gold)}
+.row.faint{opacity:.5}
+.row .twist{width:10px;flex-shrink:0;color:var(--dim)}
+.row .name{overflow:hidden;text-overflow:ellipsis}
+.row .where{color:var(--dim);overflow:hidden;text-overflow:ellipsis;margin-left:6px}
+.note{color:var(--dim);padding:6px 12px;white-space:normal;line-height:1.5}
+.note.bad{color:var(--red)}
+
+/* EDITOR */
+#editor-pane{flex:1;display:flex;flex-direction:column;min-width:0}
+#tabbar{display:flex;background:var(--bg);border-bottom:1px solid var(--border);overflow-x:auto;flex-shrink:0;min-height:30px}
+.tab{padding:6px 10px;cursor:pointer;color:var(--dim);border-right:1px solid var(--border);white-space:nowrap;display:flex;align-items:center;gap:7px}
+.tab:hover{background:var(--surface)}
+.tab.active{color:var(--fg);background:var(--surface);box-shadow:inset 0 2px 0 var(--cyan)}
+.tab .dot{width:7px;height:7px;border-radius:50%;background:var(--gold);visibility:hidden}
+.tab.modified .dot{visibility:visible}
+.tab .close{color:var(--dim);padding:0 3px;border-radius:3px}
+.tab .close:hover{color:var(--red);background:rgba(248,81,73,.15)}
+#editor-wrap{flex:1;position:relative;min-height:0}
+#editor-container{position:absolute;inset:0}
+#welcome{position:absolute;inset:0;background:var(--bg);padding:48px;overflow:auto;line-height:1.8;z-index:2}
+#welcome h1{color:var(--green);font-size:22px;margin-bottom:10px}
+#welcome h2{color:var(--gold);font-size:14px;margin:22px 0 6px}
+#welcome kbd{background:var(--surface);border:1px solid var(--border);border-radius:4px;padding:1px 7px;color:var(--cyan)}
+#welcome .dim{color:var(--dim)}
+#statusbar{display:flex;align-items:center;gap:14px;padding:0 10px;height:24px;flex-shrink:0;color:var(--dim);border-top:1px solid var(--border);background:var(--surface);white-space:nowrap;overflow:hidden}
+#st-path{overflow:hidden;text-overflow:ellipsis}
+
+/* AI */
+#ai-panel{width:var(--ai-w);flex-shrink:0;display:flex;flex-direction:column;background:var(--surface);min-width:0}
+#ai-header{display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid var(--border);color:var(--violet);font-weight:700}
+#model{flex:1;min-width:0;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:2px 4px;font-weight:400;color:var(--fg)}
+#ai-messages{flex:1;overflow-y:auto;padding:10px;line-height:1.55}
+.msg{margin-bottom:10px;padding:8px 10px;border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere}
+.msg.user{background:rgba(88,166,255,.1);border:1px solid rgba(88,166,255,.22)}
+.msg.assistant{background:rgba(188,140,255,.07);border:1px solid rgba(188,140,255,.16)}
+.msg.system{color:var(--green);background:rgba(63,185,80,.07);border:1px solid rgba(63,185,80,.16)}
+.msg.error{color:var(--red);background:rgba(248,81,73,.07);border:1px solid rgba(248,81,73,.2)}
+.msg pre{background:rgba(0,0,0,.35);border:1px solid var(--border);border-radius:5px;padding:8px;margin:6px 0 2px;overflow-x:auto;white-space:pre}
+.msg .bar{display:flex;gap:6px;margin:0 0 8px;align-items:center}
+.msg .bar .btn{padding:1px 9px;font-size:12px}
+.msg .bar .lang{color:var(--dim);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+#ai-input-area{border-top:1px solid var(--border);padding:8px;display:flex;flex-direction:column;gap:6px}
+#ai-input{width:100%;min-height:72px;max-height:240px;resize:vertical;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:8px;line-height:1.45}
+#ai-actions{display:flex;gap:6px;align-items:center}
+#ai-actions label{color:var(--dim);display:flex;align-items:center;gap:5px;cursor:pointer;overflow:hidden;white-space:nowrap}
+#ctx-name{overflow:hidden;text-overflow:ellipsis}
+
+/* TERMINAL */
+#terminal-pane{height:var(--term-h);flex-shrink:0;display:flex;flex-direction:column;background:#000;min-height:0}
+#term-tabs{display:flex;align-items:center;background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0;overflow-x:auto}
+.ttab{padding:4px 10px;background:none;border:none;border-right:1px solid var(--border);color:var(--dim);display:flex;gap:7px;align-items:center;white-space:nowrap}
+.ttab.active{color:var(--green);background:#000}
+.ttab .close:hover{color:var(--red)}
+#term-new{padding:4px 12px;background:none;border:none;color:var(--dim)}
+#term-new:hover{color:var(--green)}
+#term-hosts{flex:1;position:relative;min-height:0}
+.term-host{position:absolute;inset:0;padding:4px 0 0 8px;display:none}
+.term-host.active{display:block}
+
+/* OVERLAY */
+#gate{position:fixed;inset:0;background:rgba(13,17,23,.96);z-index:50;display:none;align-items:center;justify-content:center}
+#gate .box{max-width:560px;padding:28px;background:var(--surface);border:1px solid var(--border);border-radius:8px;line-height:1.7}
+#gate h2{color:var(--green);margin-bottom:8px}
+#gate input{width:100%;margin:12px 0;padding:6px 8px;background:var(--bg);border:1px solid var(--border);border-radius:4px}
+#gate .err{color:var(--red);min-height:1.7em}
+
+@media(max-width:1000px){#ai-panel,#split-ai{display:none}}
+</style>
+<!--GAIA_BOOT-->
+</head>
+<body>
+<div id="app">
+
+<header id="topbar">
+  <span class="logo">🌿 GAIA IDE</span>
+  <input id="workspace" type="text" spellcheck="false" title="Workspace folder — type a path and press Enter" aria-label="Workspace folder">
+  <button class="btn quiet" id="btn-up" title="Open the parent folder">↑ up</button>
+  <button class="btn quiet" id="btn-new" title="New file in this workspace">+ file</button>
+  <button class="btn" id="btn-save" title="Save (Ctrl+S)" disabled>save</button>
+  <span class="spacer"></span>
+  <span class="pill" id="pill-engine" title="Local model engine"><span class="led" id="led-engine"></span><span id="engine-text">engine: —</span></span>
+  <span class="pill" id="pill-primals" title="biomeOS sockets live on this device">sockets: —</span>
+</header>
+
+<div id="main">
+  <aside id="tree">
+    <input id="quick" type="text" spellcheck="false" placeholder="find a file… (Ctrl+P)" aria-label="Find a file by name">
+    <div id="tree-body"></div>
+  </aside>
+  <div class="split-v" id="split-tree"></div>
+
+  <section id="editor-pane">
+    <div id="tabbar"></div>
+    <div id="editor-wrap">
+      <div id="editor-container"></div>
+      <div id="welcome">
+        <h1>🌿 Gaia IDE</h1>
+        <p>Your editor, on your hardware. This page loads nothing from the internet. Files and terminals stay on this device; chat goes only to the model engine shown at the top right.</p>
+        <h2>Start</h2>
+        <p>Pick a file in the tree on the left, or press <kbd>Ctrl+P</kbd> and type part of its name.</p>
+        <p>Double-click a folder to make it the workspace. <span class="dim">New terminals start there.</span></p>
+        <h2>Keys</h2>
+        <p><kbd>Ctrl+S</kbd> save &nbsp; <kbd>Ctrl+P</kbd> find a file &nbsp; <kbd>Ctrl+I</kbd> ask Gaia &nbsp; <kbd>Ctrl+`</kbd> terminal &nbsp; <kbd>F1</kbd> editor commands</p>
+        <h2>The three panels</h2>
+        <p><b>Editor</b> — Monaco, the engine inside VS Code. <b>Gaia</b> (right) — chat with the models on this device; she can see the file you have open and propose edits you apply with one click. <b>Terminal</b> (below) — a real shell.</p>
+        <p class="dim" id="welcome-note"></p>
+      </div>
+    </div>
+    <div id="statusbar">
+      <span id="st-path">no file open</span>
+      <span class="spacer"></span>
+      <span id="st-pos"></span>
+      <span id="st-lang"></span>
+      <span id="st-state"></span>
+    </div>
+  </section>
+
+  <div class="split-v" id="split-ai"></div>
+  <aside id="ai-panel">
+    <div id="ai-header">
+      <span>🧠 Gaia</span>
+      <select id="model" aria-label="Model"></select>
+    </div>
+    <div id="ai-messages"></div>
+    <div id="ai-input-area">
+      <textarea id="ai-input" placeholder="Ask Gaia… (Ctrl+Enter to send)" aria-label="Message to Gaia"></textarea>
+      <div id="ai-actions">
+        <button class="btn ai" id="ai-send">send</button>
+        <button class="btn quiet" id="ai-stop" disabled>stop</button>
+        <button class="btn quiet" id="ai-clear" title="Forget this conversation">clear</button>
+        <label title="Send the open file along with the question"><input type="checkbox" id="ctx-file" checked><span id="ctx-name">with open file</span></label>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<div class="split-h" id="split-term"></div>
+<section id="terminal-pane">
+  <div id="term-tabs"><button id="term-new" title="New terminal">+</button></div>
+  <div id="term-hosts"></div>
+</section>
+
+</div>
+
+<div id="gate"><div class="box">
+  <h2>🌿 Gaia IDE</h2>
+  <p>You are opening this editor from another device, so it needs the session token. On the machine running the IDE it is in the file named in the server's start-up log (<code>gaia-ide.token</code>).</p>
+  <input id="gate-token" type="password" autocomplete="off" placeholder="session token" aria-label="Session token">
+  <div class="err" id="gate-err"></div>
+  <button class="btn" id="gate-go">open</button>
+</div></div>
+
+<!-- xterm first: once Monaco's loader defines `define`, UMD scripts stop making globals -->
+<script src="/vendor/xterm/xterm.js"></script>
+<script src="/vendor/xterm/addon-fit.js"></script>
+<script src="/vendor/monaco/vs/loader.js"></script>
+
+<script>
+'use strict';
+const G = window.GAIA || {};
+const $ = id => document.getElementById(id);
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('gaia-ide.' + k); return v === null ? d : v; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('gaia-ide.' + k, v); } catch {} },
+};
+let TOKEN = G.token || sessionStorage.getItem('gaia-ide.token') || '';
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+// ───────────────────────── server calls ─────────────────────────
+async function api(path, opts = {}) {
+  const headers = Object.assign({ 'X-Gaia-Token': TOKEN }, opts.headers || {});
+  let body = opts.body;
+  if (body !== undefined && typeof body !== 'string') {
+    body = JSON.stringify(body);
+    headers['Content-Type'] = 'application/json';
+  }
+  const res = await fetch(path, { method: opts.method || (body === undefined ? 'GET' : 'POST'), headers, body, signal: opts.signal });
+  if (opts.raw && res.ok) return res;
+  let data = null;
+  try { data = await res.json(); } catch {}
+  if (!res.ok) {
+    const err = new Error((data && data.error) || (res.status + ' ' + res.statusText));
+    err.status = res.status;
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+const q = s => encodeURIComponent(s);
+const baseName = p => p.split('/').pop();
+const parentOf = p => p.replace(/\/[^/]+\/?$/, '') || '/';
+
+// ───────────────────────── workspace + tree ─────────────────────────
+const roots = G.roots || [];
+let workspace = null;
+
+function underRoot(p) { return roots.some(r => p === r || p.startsWith(r + '/')); }
+
+async function setWorkspace(path) {
+  path = (path || '').trim().replace(/\/+$/, '') || '/';
+  if (path.startsWith('~')) path = (G.home || '') + path.slice(1);
+  const body = $('tree-body');
+  try {
+    const listing = await api('/api/fs/list?path=' + q(path));
+    workspace = listing.path;
+    store.set('workspace', workspace);
+    $('workspace').value = workspace;
+    $('btn-up').disabled = !underRoot(parentOf(workspace));
+    document.title = baseName(workspace) + ' — Gaia IDE';
+    treeSaved = null;
+    $('quick').value = '';
+    body.replaceChildren();
+    renderEntries(listing, body, 0);
+  } catch (e) {
+    $('workspace').value = workspace || path;
+    body.replaceChildren(el('div', 'note bad', 'Cannot open ' + path + ': ' + e.message));
+    if (roots.length) body.append(el('div', 'note', 'Folders this IDE may open: ' + roots.join(', ')));
+  }
+}
+
+const FAINT = new Set(['.git', 'target', 'node_modules', '__pycache__']);
+const MAX_ROWS = 1500;
+
+function renderEntries(listing, container, depth) {
+  const pad = (8 + depth * 14) + 'px';
+  if (!listing.entries.length) {
+    const n = el('div', 'note', 'empty');
+    n.style.paddingLeft = pad;
+    container.append(n);
+    return;
+  }
+  for (const entry of listing.entries.slice(0, MAX_ROWS)) {
+    const row = el('div', 'row ' + (entry.is_dir ? 'dir' : 'file'));
+    row.style.paddingLeft = pad;
+    row.title = entry.path;
+    if (FAINT.has(entry.name)) row.classList.add('faint');
+    row.append(el('span', 'twist', entry.is_dir ? '▸' : ''), el('span', 'name', entry.name + (entry.is_link ? ' ↗' : '')));
+    container.append(row);
+    if (entry.is_dir) {
+      const kids = el('div');
+      kids.hidden = true;
+      container.append(kids);
+      row.addEventListener('click', () => toggleDir(entry.path, row, kids, depth + 1));
+      row.addEventListener('dblclick', () => setWorkspace(entry.path));
+    } else {
+      row.dataset.file = entry.path;
+      row.addEventListener('click', () => openFile(entry.path));
+    }
+  }
+  if (listing.entries.length > MAX_ROWS) {
+    const n = el('div', 'note', '… ' + (listing.entries.length - MAX_ROWS) + ' more not shown. Use Ctrl+P to find a file here.');
+    n.style.paddingLeft = pad;
+    container.append(n);
+  }
+  markActiveRow();
+}
+
+async function toggleDir(path, row, kids, depth) {
+  const twist = row.querySelector('.twist');
+  if (!kids.hidden) { kids.hidden = true; twist.textContent = '▸'; return; }
+  kids.hidden = false;
+  twist.textContent = '▾';
+  kids.replaceChildren();
+  try {
+    renderEntries(await api('/api/fs/list?path=' + q(path)), kids, depth);
+  } catch (e) {
+    kids.append(el('div', 'note bad', e.message));
+  }
+}
+
+function markActiveRow() {
+  document.querySelectorAll('#tree-body .row.file').forEach(r => r.classList.toggle('active', r.dataset.file === current));
+}
+
+// quick open
+let quickTimer = null, quickSeq = 0, quickIndex = 0, treeSaved = null;
+
+function quickRows() { return Array.from(document.querySelectorAll('#tree-body .row.hit')); }
+function quickMark() { quickRows().forEach((r, i) => r.classList.toggle('active', i === quickIndex)); }
+
+function quickClose() {
+  $('quick').value = '';
+  if (treeSaved) { $('tree-body').replaceChildren(...treeSaved); treeSaved = null; markActiveRow(); }
+}
+
+async function quickSearch() {
+  const text = $('quick').value.trim();
+  const body = $('tree-body');
+  if (text.length < 2) {
+    if (treeSaved) { body.replaceChildren(...treeSaved); treeSaved = null; markActiveRow(); }
+    return;
+  }
+  if (!treeSaved) treeSaved = Array.from(body.childNodes);
+  const seq = ++quickSeq;
+  try {
+    const found = await api('/api/fs/find?root=' + q(workspace) + '&q=' + q(text) + '&limit=80');
+    if (seq !== quickSeq) return;
+    body.replaceChildren();
+    quickIndex = 0;
+    if (!found.results.length) body.append(el('div', 'note', 'no file name matches “' + text + '”'));
+    for (const hit of found.results) {
+      const row = el('div', 'row file hit');
+      row.title = hit.path;
+      row.append(el('span', 'name', baseName(hit.rel)), el('span', 'where', parentOf('/' + hit.rel).slice(1)));
+      row.addEventListener('click', () => { quickClose(); openFile(hit.path); });
+      row.dataset.path = hit.path;
+      body.append(row);
+    }
+    if (!found.complete) body.append(el('div', 'note', 'Search stopped early (very large folder). Add another word to narrow it.'));
+    quickMark();
+  } catch (e) {
+    if (seq === quickSeq) body.replaceChildren(el('div', 'note bad', e.message));
+  }
+}
+
+// ───────────────────────── editor ─────────────────────────
+let editor = null;
+let current = null;
+const files = new Map(); // path → { model, mtime, savedId, tab, view }
+
+const LANG = { pi: 'python', mdc: 'markdown', toml: 'ini', service: 'ini', timer: 'ini', desktop: 'ini', conf: 'ini', cfg: 'ini', env: 'shell', lock: 'ini', jsonl: 'plaintext' };
+
+function isModified(f) { return f.model.getAlternativeVersionId() !== f.savedId; }
+
+function refreshState() {
+  const f = current && files.get(current);
+  $('welcome').hidden = !!f;
+  $('btn-save').disabled = !f || !isModified(f);
+  for (const [, file] of files) file.tab.classList.toggle('modified', isModified(file));
+  if (!f) {
+    $('st-path').textContent = 'no file open';
+    $('st-pos').textContent = $('st-lang').textContent = $('st-state').textContent = '';
+    $('ctx-name').textContent = 'with open file';
+    return;
+  }
+  $('st-path').textContent = current;
+  $('st-lang').textContent = f.model.getLanguageId();
+  const dirty = isModified(f);
+  $('st-state').textContent = dirty ? 'not saved' : 'saved';
+  $('st-state').style.color = dirty ? 'var(--gold)' : 'var(--green)';
+  $('ctx-name').textContent = 'with ' + baseName(current);
+}
+
+async function openFile(path, quiet) {
+  if (!editor) return null;
+  let f = files.get(path);
+  if (!f) {
+    let data;
+    try {
+      data = await api('/api/fs/read?path=' + q(path));
+    } catch (e) {
+      if (!quiet) say('error', 'Cannot open ' + path + ': ' + e.message);
+      return null;
+    }
+    path = data.path;
+    f = files.get(path);
+    if (!f) {
+      const ext = baseName(path).includes('.') ? baseName(path).split('.').pop().toLowerCase() : '';
+      const model = monaco.editor.createModel(data.content, LANG[ext], monaco.Uri.file(path));
+      const tab = el('div', 'tab');
+      tab.title = path;
+      const close = el('span', 'close', '×');
+      tab.append(el('span', 'dot'), el('span', '', baseName(path)), close);
+      tab.addEventListener('click', () => showFile(path));
+      tab.addEventListener('auxclick', e => { if (e.button === 1) closeFile(path); });
+      close.addEventListener('click', e => { e.stopPropagation(); closeFile(path); });
+      $('tabbar').append(tab);
+      f = { model, mtime: data.mtime, savedId: model.getAlternativeVersionId(), tab, view: null };
+      model.onDidChangeContent(refreshState);
+      files.set(path, f);
+    }
+  }
+  showFile(path);
+  return f;
+}
+
+function showFile(path) {
+  const f = files.get(path);
+  if (!f) return;
+  const old = current && files.get(current);
+  if (old) old.view = editor.saveViewState();
+  current = path;
+  editor.setModel(f.model);
+  if (f.view) editor.restoreViewState(f.view);
+  editor.focus();
+  for (const [p, file] of files) file.tab.classList.toggle('active', p === path);
+  f.tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  markActiveRow();
+  refreshState();
+}
+
+function closeFile(path) {
+  const f = files.get(path);
+  if (!f) return;
+  if (isModified(f) && !confirm(baseName(path) + ' has changes that are not saved.\n\nClose it and lose them?')) return;
+  const order = Array.from(files.keys());
+  const next = order[order.indexOf(path) + 1] || order[order.indexOf(path) - 1] || null;
+  f.tab.remove();
+  f.model.dispose();
+  files.delete(path);
+  if (current === path) {
+    current = null;
+    if (next) showFile(next); else { markActiveRow(); refreshState(); }
+  }
+}
+
+async function saveFile(path, overwrite) {
+  path = path || current;
+  const f = path && files.get(path);
+  if (!f) return false;
+  const content = f.model.getValue();
+  const versionSent = f.model.getAlternativeVersionId();
+  const body = { path, content };
+  if (!overwrite) body.if_mtime = f.mtime;
+  try {
+    const done = await api('/api/fs/write', { body });
+    f.mtime = done.mtime;
+    f.savedId = versionSent;
+    refreshState();
+    return true;
+  } catch (e) {
+    if (e.status === 409) {
+      if (confirm(baseName(path) + ' was changed on disk by something else after you opened it.\n\nOK — save yours over it.\nCancel — keep editing; nothing is written.')) {
+        return saveFile(path, true);
+      }
+      return false;
+    }
+    say('error', 'Could not save ' + path + ': ' + e.message);
+    return false;
+  }
+}
+
+async function newFile() {
+  if (!workspace) return;
+  const name = prompt('New file, relative to ' + workspace + ':', '');
+  if (!name || !name.trim()) return;
+  const path = name.startsWith('/') ? name.trim() : workspace + '/' + name.trim();
+  try {
+    await api('/api/fs/read?path=' + q(path));
+    await openFile(path); // already there: just open it
+    return;
+  } catch (e) {
+    if (e.status !== 404) { say('error', 'Cannot create ' + path + ': ' + e.message); return; }
+  }
+  try {
+    await api('/api/fs/write', { body: { path, content: '' } });
+    await setWorkspace(workspace);
+    await openFile(path);
+  } catch (e) {
+    say('error', 'Cannot create ' + path + ': ' + e.message);
+  }
+}
+
+function startEditor() {
+  if (!G.vendor || !G.vendor.monaco || typeof require === 'undefined') {
+    $('welcome-note').textContent = 'The editor scripts are not on this device yet. Run crates/gaia-ide/scripts/fetch-vendor.sh, then reload.';
+    $('welcome-note').style.color = 'var(--red)';
+    return;
+  }
+  require.config({ paths: { vs: '/vendor/monaco/vs' } });
+  require(['vs/editor/editor.main'], function () {
+    monaco.editor.defineTheme('gaia-dark', {
+      base: 'vs-dark', inherit: true,
+      rules: [
+        { token: 'comment', foreground: '8b949e', fontStyle: 'italic' },
+        { token: 'keyword', foreground: 'ff7b72' },
+        { token: 'string', foreground: 'a5d6ff' },
+        { token: 'number', foreground: '79c0ff' },
+        { token: 'type', foreground: 'ffa657' },
+      ],
+      colors: {
+        'editor.background': '#0d1117', 'editor.foreground': '#c9d1d9',
+        'editor.lineHighlightBackground': '#161b2299', 'editor.selectionBackground': '#264f78',
+        'editorLineNumber.foreground': '#6e7681', 'editorCursor.foreground': '#58a6ff',
+      },
+    });
+    editor = monaco.editor.create($('editor-container'), {
+      model: null, theme: 'gaia-dark',
+      fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--mono'),
+      fontSize: 14, automaticLayout: true, scrollBeyondLastLine: false,
+      minimap: { enabled: true }, renderWhitespace: 'selection', smoothScrolling: true,
+      bracketPairColorization: { enabled: true }, guides: { bracketPairs: true, indentation: true },
+      padding: { top: 8 },
+    });
+    editor.onDidChangeCursorPosition(e => { $('st-pos').textContent = 'Ln ' + e.position.lineNumber + ', Col ' + e.position.column; });
+    editor.addAction({ id: 'gaia-save', label: 'Gaia: Save File', keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS], run: () => saveFile() });
+    editor.addAction({ id: 'gaia-ask', label: 'Gaia: Ask About This', keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyI], run: () => $('ai-input').focus() });
+    editor.addAction({ id: 'gaia-find-file', label: 'Gaia: Find a File', keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyP], run: () => $('quick').focus() });
+    editor.addAction({ id: 'gaia-terminal', label: 'Gaia: Focus Terminal', keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Backquote], run: focusTerminal });
+    const wanted = new URLSearchParams(location.search).get('file');
+    if (wanted) openFile(wanted);
+  });
+}
+
+// ───────────────────────── Gaia (chat) ─────────────────────────
+let chat = [];
+let aborter = null;
+
+function say(role, text) {
+  const box = $('ai-messages');
+  const m = el('div', 'msg ' + role, text);
+  box.append(m);
+  box.scrollTop = box.scrollHeight;
+  return m;
+}
+
+async function loadModels() {
+  const sel = $('model');
+  try {
+    const data = await api('/api/ollama/tags');
+    const names = (data.models || []).map(m => m.name).sort();
+    sel.replaceChildren(...names.map(n => { const o = el('option', '', n); o.value = n; return o; }));
+    if (!names.length) throw new Error('the engine has no models');
+    const saved = store.get('model');
+    sel.value = names.includes(saved) ? saved
+      : (names.find(n => /^gaia-code/i.test(n)) || names.find(n => /coder/i.test(n)) || names.find(n => /code/i.test(n)) || names[0]);
+    $('led-engine').classList.add('on');
+    $('engine-text').textContent = 'engine: ' + (G.ollama || '').replace('http://', '') + ' · ' + names.length + ' models';
+  } catch (e) {
+    $('led-engine').classList.remove('on');
+    $('engine-text').textContent = 'engine: not reachable';
+    sel.replaceChildren(el('option', '', 'no models'));
+    say('error', G.ollama
+      ? 'The model engine at ' + G.ollama + ' is not answering (' + e.message + '). The editor and terminal still work.'
+      : 'No model engine was found on this device. Start Ollama, or set GAIA_IDE_OLLAMA and restart the IDE. The editor and terminal still work.');
+  }
+}
+
+const FILE_BUDGET = 24000;
+
+function systemPrompt() {
+  let s = 'You are Gaia, a sovereign organism working as the coding partner inside her own IDE. ' +
+    'You run on local models on this device; nothing leaves it. Be direct and concise.\n' +
+    'Workspace: ' + (workspace || 'none') + '\n';
+  const f = current && files.get(current);
+  if (f && $('ctx-file').checked) {
+    const text = f.model.getValue();
+    s += 'Open file: ' + current + ' (' + f.model.getLineCount() + ' lines, ' + f.model.getLanguageId() + ')\n';
+    const sel = editor.getSelection();
+    if (sel && !sel.isEmpty()) {
+      s += 'The user has selected lines ' + sel.startLineNumber + '-' + sel.endLineNumber + ':\n```\n' + f.model.getValueInRange(sel).slice(0, 8000) + '\n```\n';
+    }
+    s += 'File content' + (text.length > FILE_BUDGET ? ' (first ' + FILE_BUDGET + ' characters of ' + text.length + ')' : '') + ':\n```\n' + text.slice(0, FILE_BUDGET) + '\n```\n';
+  }
+  s += '\nTo change a file, answer with one block per change, in exactly this form:\n' +
+    '```edit:path/to/file\n<<<old\nthe exact existing lines to replace\n===\nthe new lines\n>>>new\n```\n' +
+    'The old lines must be copied exactly from the file and appear only once in it. ' +
+    'To create a new file, leave the old part empty. Never put part of a file in an edit block without the old and new markers. ' +
+    'Use ordinary code blocks for anything that is not an edit.';
+  return s;
+}
+
+async function sendChat() {
+  const input = $('ai-input');
+  const text = input.value.trim();
+  if (!text || aborter) return;
+  const model = $('model').value;
+  input.value = '';
+  say('user', text);
+  chat.push({ role: 'user', content: text });
+
+  const messages = [{ role: 'system', content: systemPrompt() }].concat(chat.slice(-12));
+  const out = say('assistant', '…');
+  aborter = new AbortController();
+  $('ai-stop').disabled = false;
+  $('ai-send').disabled = true;
+  let answer = '';
+  let failed = null;
+  try {
+    const res = await api('/api/ollama/chat', {
+      body: { model, messages, stream: true, options: { num_ctx: 8192 } },
+      raw: true, signal: aborter.signal,
+    });
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let pending = '';
+    const box = $('ai-messages');
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      pending += decoder.decode(value, { stream: true });
+      const lines = pending.split('\n');
+      pending = lines.pop();
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        let j;
+        try { j = JSON.parse(line); } catch { continue; }
+        if (j.error) throw new Error(j.error);
+        if (j.message && j.message.content) answer += j.message.content;
+      }
+      const pinned = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+      out.textContent = answer || '…';
+      if (pinned) box.scrollTop = box.scrollHeight;
+    }
+  } catch (e) {
+    if (e.name !== 'AbortError') failed = e.message;
+  }
+  aborter = null;
+  $('ai-stop').disabled = true;
+  $('ai-send').disabled = false;
+
+  if (answer) {
+    chat.push({ role: 'assistant', content: answer });
+    renderAnswer(out, answer);
+  } else {
+    out.remove();
+    chat.pop(); // the question got no answer; do not send it twice next time
+    if (!failed) input.value = text;
+  }
+  if (failed) say('error', 'The model did not answer: ' + failed);
+}
+
+// Turn ``` blocks into boxes with buttons; everything else stays plain text.
+function renderAnswer(box, text) {
+  text = text.trim();
+  box.replaceChildren();
+  const fence = /```([^\n`]*)\n([\s\S]*?)```/g;
+  let last = 0, m;
+  while ((m = fence.exec(text)) !== null) {
+    if (m.index > last) box.append(document.createTextNode(text.slice(last, m.index)));
+    const info = m[1].trim();
+    const code = m[2].replace(/\n$/, '');
+    const pre = el('pre', '', code);
+    const bar = el('div', 'bar');
+    const edit = info.startsWith('edit:') ? parseEdit(info.slice(5).trim(), code) : null;
+    if (edit) {
+      const b = el('button', 'btn ai', (edit.whole === undefined ? 'apply to ' : 'replace all of ') + baseName(edit.file));
+      if (edit.whole !== undefined) b.title = 'The model sent a whole file rather than a single change. This replaces everything in ' + edit.file + ' with it. Ctrl+Z takes it back; nothing is saved until you save.';
+      b.addEventListener('click', async () => {
+        b.disabled = true;
+        const result = await applyEdit(edit);
+        b.textContent = result.ok ? 'applied — review, then Ctrl+S' : result.why;
+        if (!result.ok) { b.disabled = false; b.classList.remove('ai'); b.classList.add('quiet'); }
+      });
+      bar.append(b);
+    } else {
+      const ins = el('button', 'btn quiet', 'insert at cursor');
+      ins.addEventListener('click', () => {
+        if (!editor || !current) return;
+        editor.executeEdits('gaia', [{ range: editor.getSelection(), text: code, forceMoveMarkers: true }]);
+        editor.focus();
+      });
+      bar.append(ins);
+    }
+    const copy = el('button', 'btn quiet', 'copy');
+    copy.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(edit ? (edit.whole === undefined ? edit.fresh : edit.whole) : code); copy.textContent = 'copied'; } catch { copy.textContent = 'copy failed'; }
+    });
+    bar.append(copy, el('span', 'lang', info));
+    box.append(pre, bar);
+    last = fence.lastIndex;
+  }
+  if (last < text.length) box.append(document.createTextNode(text.slice(last)));
+}
+
+function parseEdit(file, body) {
+  if (!file) return null;
+  const m = /^<<<old\n([\s\S]*?)\n?===\n([\s\S]*?)\n?>>>new\s*$/.exec(body);
+  if (m) return { file, old: m[1], fresh: m[2] };
+  // Small models often name the file but send all of it instead of one change.
+  if (/^<<<old|^===$|^>>>new/m.test(body)) return null; // a broken edit block: do not guess
+  return { file, whole: body };
+}
+
+async function applyEdit(edit) {
+  if (!workspace) return { ok: false, why: 'no workspace open' };
+  const path = edit.file.startsWith('/') ? edit.file : workspace + '/' + edit.file;
+  let f = await openFile(path, true);
+  if (!f) {
+    if (edit.whole === undefined && edit.old.trim() !== '') return { ok: false, why: 'file not found: ' + edit.file };
+    try {
+      await api('/api/fs/write', { body: { path, content: '' } });
+    } catch (e) {
+      return { ok: false, why: 'cannot create: ' + e.message };
+    }
+    f = await openFile(path, true);
+    if (!f) return { ok: false, why: 'cannot open the new file' };
+    setWorkspace(workspace);
+  }
+  const model = f.model;
+  const text = model.getValue();
+  let range;
+  let fresh = edit.fresh;
+  if (edit.whole !== undefined) {
+    if (edit.whole.trim() === text.trim()) return { ok: false, why: 'no change: same as the file' };
+    range = model.getFullModelRange();
+    fresh = edit.whole + (text.endsWith('\n') || text === '' ? '\n' : '');
+  } else if (edit.old === '') {
+    if (text.trim() !== '') return { ok: false, why: 'no old lines given, and the file is not empty' };
+    range = model.getFullModelRange();
+  } else {
+    const at = text.indexOf(edit.old);
+    if (at < 0) return { ok: false, why: 'old lines not found in the file' };
+    if (text.indexOf(edit.old, at + 1) >= 0) return { ok: false, why: 'old lines appear more than once' };
+    const a = model.getPositionAt(at), b = model.getPositionAt(at + edit.old.length);
+    range = new monaco.Range(a.lineNumber, a.column, b.lineNumber, b.column);
+  }
+  // Through the undo stack, so Ctrl+Z takes it back. Nothing is saved yet.
+  model.pushStackElement();
+  model.pushEditOperations([], [{ range, text: fresh }], () => null);
+  model.pushStackElement();
+  editor.revealRangeInCenter(range);
+  refreshState();
+  return { ok: true };
+}
+
+// ───────────────────────── terminal ─────────────────────────
+const terms = [];
+let activeTerm = null;
+let termCount = 0;
+
+function newTerminal() {
+  if (typeof Terminal === 'undefined' || typeof FitAddon === 'undefined') {
+    $('term-hosts').replaceChildren(el('div', 'note bad', 'The terminal scripts are not on this device yet. Run crates/gaia-ide/scripts/fetch-vendor.sh, then reload.'));
+    return;
+  }
+  const host = el('div', 'term-host');
+  $('term-hosts').append(host);
+  const tab = el('button', 'ttab');
+  const close = el('span', 'close', '×');
+  tab.append(el('span', '', 'shell ' + (++termCount)), close);
+  $('term-tabs').insertBefore(tab, $('term-new'));
+
+  const term = new Terminal({
+    fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--mono'),
+    fontSize: 13, cursorBlink: true, scrollback: 10000,
+    theme: { background: '#000000', foreground: '#c9d1d9', cursor: '#58a6ff', selectionBackground: '#264f78' },
+  });
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  const t = { host, tab, term, fit, ws: null };
+  terms.push(t);
+  tab.addEventListener('click', () => showTerminal(t));
+  close.addEventListener('click', e => { e.stopPropagation(); closeTerminal(t); });
+
+  showTerminal(t);
+  term.open(host);
+  fit.fit();
+
+  const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host +
+    '/api/terminal?cwd=' + q(workspace || '') + '&cols=' + term.cols + '&rows=' + term.rows + '&token=' + q(TOKEN));
+  ws.binaryType = 'arraybuffer';
+  t.ws = ws;
+  let ended = false;
+  const end = note => { if (!ended) { ended = true; term.write('\r\n\x1b[2m[' + note + ']\x1b[0m\r\n'); } };
+  ws.onmessage = e => {
+    if (typeof e.data !== 'string') { term.write(new Uint8Array(e.data)); return; }
+    try {
+      const j = JSON.parse(e.data);
+      if (j.t === 'x') end('shell ended' + (j.code === null || j.code === undefined ? '' : ', code ' + j.code));
+    } catch {}
+  };
+  ws.onclose = () => end('terminal closed');
+  ws.onerror = () => end('could not reach the terminal');
+  const send = o => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(o)); };
+  term.onData(d => send({ t: 'i', d }));
+  term.onResize(({ cols, rows }) => send({ t: 'r', cols, rows }));
+  term.focus();
+}
+
+function showTerminal(t) {
+  activeTerm = t;
+  for (const x of terms) {
+    x.host.classList.toggle('active', x === t);
+    x.tab.classList.toggle('active', x === t);
+  }
+  requestAnimationFrame(() => { try { t.fit.fit(); } catch {} t.term.focus(); });
+}
+
+function closeTerminal(t) {
+  const i = terms.indexOf(t);
+  if (i < 0) return;
+  try { t.ws && t.ws.close(); } catch {}
+  t.term.dispose();
+  t.host.remove();
+  t.tab.remove();
+  terms.splice(i, 1);
+  if (activeTerm === t) {
+    activeTerm = null;
+    if (terms.length) showTerminal(terms[Math.min(i, terms.length - 1)]);
+  }
+}
+
+function focusTerminal() {
+  if (!terms.length) newTerminal(); else if (activeTerm) activeTerm.term.focus();
+}
+
+// ───────────────────────── panel sizes ─────────────────────────
+function splitter(id, cssVar, axis, sign, min, max) {
+  const bar = $(id);
+  const saved = store.get(cssVar);
+  if (saved) document.documentElement.style.setProperty(cssVar, saved);
+  bar.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    bar.setPointerCapture(e.pointerId);
+    bar.classList.add('dragging');
+    const start = axis === 'x' ? e.clientX : e.clientY;
+    const from = parseFloat(getComputedStyle(document.documentElement).getPropertyValue(cssVar));
+    const move = ev => {
+      const delta = ((axis === 'x' ? ev.clientX : ev.clientY) - start) * sign;
+      const limit = (axis === 'x' ? innerWidth : innerHeight) * max;
+      const size = Math.max(min, Math.min(limit, from + delta)) + 'px';
+      document.documentElement.style.setProperty(cssVar, size);
+    };
+    const up = () => {
+      bar.classList.remove('dragging');
+      bar.removeEventListener('pointermove', move);
+      bar.removeEventListener('pointerup', up);
+      store.set(cssVar, getComputedStyle(document.documentElement).getPropertyValue(cssVar).trim());
+    };
+    bar.addEventListener('pointermove', move);
+    bar.addEventListener('pointerup', up);
+  });
+}
+
+// ───────────────────────── wiring ─────────────────────────
+function wire() {
+  $('workspace').addEventListener('keydown', e => {
+    if (e.key === 'Enter') setWorkspace(e.target.value);
+    if (e.key === 'Escape') { e.target.value = workspace || ''; e.target.blur(); }
+  });
+  $('btn-up').addEventListener('click', () => workspace && setWorkspace(parentOf(workspace)));
+  $('btn-new').addEventListener('click', newFile);
+  $('btn-save').addEventListener('click', () => saveFile());
+
+  $('quick').addEventListener('input', () => { clearTimeout(quickTimer); quickTimer = setTimeout(quickSearch, 180); });
+  $('quick').addEventListener('keydown', e => {
+    const rows = quickRows();
+    if (e.key === 'Escape') { quickClose(); if (editor) editor.focus(); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); quickIndex = Math.min(rows.length - 1, quickIndex + 1); quickMark(); rows[quickIndex] && rows[quickIndex].scrollIntoView({ block: 'nearest' }); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); quickIndex = Math.max(0, quickIndex - 1); quickMark(); rows[quickIndex] && rows[quickIndex].scrollIntoView({ block: 'nearest' }); }
+    else if (e.key === 'Enter' && rows[quickIndex]) { const p = rows[quickIndex].dataset.path; quickClose(); openFile(p); }
+  });
+
+  $('ai-send').addEventListener('click', sendChat);
+  $('ai-stop').addEventListener('click', () => aborter && aborter.abort());
+  $('ai-clear').addEventListener('click', () => { chat = []; $('ai-messages').replaceChildren(); });
+  $('ai-input').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendChat(); } });
+  $('model').addEventListener('change', e => store.set('model', e.target.value));
+  $('term-new').addEventListener('click', newTerminal);
+
+  // Keys that work anywhere outside the terminal (the shell keeps its own Ctrl keys).
+  window.addEventListener('keydown', e => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    const inTerm = e.target.closest && e.target.closest('#terminal-pane');
+    const k = e.key.toLowerCase();
+    if (k === '`') { e.preventDefault(); if (inTerm && editor) editor.focus(); else focusTerminal(); return; }
+    if (inTerm) return;
+    if (k === 's') { e.preventDefault(); saveFile(); }
+    else if (k === 'p' && !e.shiftKey) { e.preventDefault(); $('quick').focus(); $('quick').select(); }
+    else if (k === 'i' && !e.shiftKey) { e.preventDefault(); $('ai-input').focus(); }
+  });
+
+  window.addEventListener('beforeunload', e => {
+    for (const [, f] of files) if (isModified(f)) { e.preventDefault(); e.returnValue = ''; return; }
+  });
+
+  splitter('split-tree', '--tree-w', 'x', 1, 140, 0.5);
+  splitter('split-ai', '--ai-w', 'x', -1, 220, 0.6);
+  splitter('split-term', '--term-h', 'y', -1, 80, 0.8);
+  new ResizeObserver(() => { if (activeTerm) { try { activeTerm.fit.fit(); } catch {} } }).observe($('term-hosts'));
+}
+
+async function start() {
+  $('pill-primals').textContent = 'sockets: ' + (G.primals ? G.primals.length : '—');
+  if (G.primals && G.primals.length) $('pill-primals').title = 'biomeOS sockets live on this device (primals and the capabilities they serve): ' + G.primals.join(', ');
+  const asked = new URLSearchParams(location.search).get('dir');
+  const saved = store.get('workspace');
+  await setWorkspace(asked || (saved && underRoot(saved) ? saved : roots[0]) || '/');
+  startEditor();
+  say('system', 'Gaia is here. Models run on this device' + (G.ollama ? ' (' + G.ollama.replace('http://', '') + ')' : '') + '.\nOpen a file and ask about it, or ask for a change — edits come back as blocks you apply with one click and undo with Ctrl+Z.');
+  loadModels();
+  newTerminal();
+}
+
+async function tokenWorks() {
+  try { await api('/api/fs/list?path=' + q(roots[0] || '/')); return true; }
+  catch (e) { return e.status !== 401; }
+}
+
+(async function boot() {
+  wire();
+  if (TOKEN && await tokenWorks()) { start(); return; }
+  // Opened from another device: ask for the token.
+  $('gate').style.display = 'flex';
+  const go = async () => {
+    TOKEN = $('gate-token').value.trim();
+    if (await tokenWorks()) {
+      sessionStorage.setItem('gaia-ide.token', TOKEN);
+      $('gate').style.display = 'none';
+      start();
+    } else {
+      $('gate-err').textContent = 'That token was not accepted.';
+    }
+  };
+  $('gate-go').addEventListener('click', go);
+  $('gate-token').addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+  $('gate-token').focus();
+})();
+</script>
+</body>
+</html>
