@@ -176,6 +176,7 @@ mod tests {
             assert!(is_public(open), "{open}");
         }
         for closed in [
+            "/api/boot",
             "/api/fs/read",
             "/api/fs/write",
             "/api/terminal",

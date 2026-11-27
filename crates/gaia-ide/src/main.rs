@@ -29,6 +29,8 @@
 //! │  /api/ollama/*      → proxy to the local model engine    │
 //! │  /api/forge/*       → proxy to Forgejo                   │
 //! │  /api/status        → what was found at start            │
+//! │  /api/boot          → the same facts the page starts     │
+//! │                       with, for a face that is not a page│
 //! │  /gaia/*            → Gaia's own API                     │
 //! │  /v1/*              → OpenAI-shaped shim for other tools │
 //! └──────────────────────────────────────────────────────────┘
@@ -290,6 +292,7 @@ fn router(state: Arc<AppState>, vendor_dir: &Path) -> Router {
     let routes = Router::new()
         .route("/", get(page_handler))
         .route("/api/status", get(status_handler))
+        .route("/api/boot", get(boot_handler))
         // The workspace
         .route("/api/fs/read", get(filesystem::read_file))
         .route(
@@ -407,6 +410,22 @@ fn content_policy(hosts: &[String]) -> HeaderValue {
     );
     HeaderValue::from_str(&policy)
         .unwrap_or_else(|_| HeaderValue::from_static("default-src 'self'"))
+}
+
+/// `/api/boot` — what a face of the IDE needs to start: the folders it may
+/// open and what was found on this device. The page gets the same inside
+/// its HTML; a face that is not a page (a native window) asks here, with
+/// the session token.
+async fn boot_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "home": config::home(),
+        "roots": state.config.roots,
+        "ollama": state.services.ollama_url,
+        "forge": state.services.forge_url,
+        "primals": state.services.primals,
+        "terminal": cfg!(unix),
+    }))
 }
 
 /// Status endpoint — what was found at start
