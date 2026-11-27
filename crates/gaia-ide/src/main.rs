@@ -15,7 +15,8 @@
 //! │                127.0.0.1:3142 (this device)              │
 //! ├──────────────────────────────────────────────────────────┤
 //! │  GET /              → the editor page (built in)         │
-//! │  GET /vendor/*      → Monaco + xterm, vendored on disk   │
+//! │  GET /vendor/*      → Monaco + xterm: inside the binary  │
+//! │                       (embed-vendor) or from disk        │
 //! │  /api/fs/*          → read / write / list / find,        │
 //! │                       rename, delete (to the trash)      │
 //! │  /api/git/*         → status, committed text, stage,     │
@@ -62,9 +63,10 @@ mod proxy;
 mod squirrel;
 mod terminal;
 mod tools;
+mod vendor;
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::{
@@ -75,7 +77,7 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
-use tower_http::{services::ServeDir, trace::TraceLayer};
+use tower_http::trace::TraceLayer;
 use tracing::{info, warn};
 
 use crate::config::Config;
@@ -125,7 +127,9 @@ async fn async_main() {
     for root in &config.roots {
         info!("workspace root: {}", root.display());
     }
-    if !config.vendor_dir.join("monaco/vs/loader.js").is_file() {
+    if vendor::has(&config.vendor_dir, "monaco/vs/loader.js") {
+        info!("editor scripts: {}", vendor::source(&config.vendor_dir));
+    } else {
         warn!(
             "editor scripts not found in {} — run crates/gaia-ide/scripts/fetch-vendor.sh",
             config.vendor_dir.display()
@@ -172,7 +176,7 @@ async fn async_main() {
         models: tokio::sync::Mutex::new(None),
     });
 
-    let app = router(state, vendor_dir);
+    let app = router(state, &vendor_dir);
 
     info!("🚀 Listening on http://{addr}");
     info!("   Open: {url}");
@@ -225,8 +229,8 @@ async fn async_main() {
 }
 
 /// Every route, behind the door check.
-fn router(state: Arc<AppState>, vendor_dir: PathBuf) -> Router {
-    Router::new()
+fn router(state: Arc<AppState>, vendor_dir: &Path) -> Router {
+    let routes = Router::new()
         .route("/", get(page_handler))
         .route("/api/status", get(status_handler))
         // The workspace
@@ -258,9 +262,9 @@ fn router(state: Arc<AppState>, vendor_dir: PathBuf) -> Router {
         .route("/gaia/models", get(gaia_api::models))
         .route("/gaia/identity", get(gaia_api::identity))
         .route("/gaia/feed.rss", get(gaia_api::rss))
-        .route("/v1/{*path}", get(proxy::openai_compat_proxy).post(proxy::openai_compat_proxy))
-        // Monaco and xterm, from disk. No CDN.
-        .nest_service("/vendor", ServeDir::new(vendor_dir))
+        .route("/v1/{*path}", get(proxy::openai_compat_proxy).post(proxy::openai_compat_proxy));
+    // Monaco and xterm, from inside the binary or from disk. No CDN.
+    vendor::routes(routes, vendor_dir)
         .layer(middleware::from_fn_with_state(state.clone(), guard::guard))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
@@ -292,9 +296,9 @@ async fn page_handler(
         "forge": state.services.forge_url,
         "primals": state.services.primals,
         "vendor": {
-            "monaco": vendor.join("monaco/vs/loader.js").is_file(),
-            "xterm": vendor.join("xterm/xterm.js").is_file(),
-            "dir": vendor,
+            "monaco": vendor::has(vendor, "monaco/vs/loader.js"),
+            "xterm": vendor::has(vendor, "xterm/xterm.js"),
+            "dir": vendor::source(vendor),
         },
     })
     .to_string()

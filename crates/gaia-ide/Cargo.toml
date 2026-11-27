@@ -48,5 +48,10 @@ rand = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 pty-process = { version = "0.5", features = ["async"] }
 
+[features]
+# Put Monaco and xterm inside the binary: one file is the whole IDE.
+# Needs the scripts on disk at build time (scripts/fetch-vendor.sh).
+embed-vendor = []
+
 [lints]
 workspace = true
