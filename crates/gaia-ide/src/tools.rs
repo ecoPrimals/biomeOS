@@ -12,18 +12,21 @@
 //! | `edit_file`      | propose a change to an existing file     | no (proposal) |
 //! | `create_file`    | propose a new file                       | no (proposal) |
 //! | `run_command`    | run a shell command in the workspace     | **yes**       |
-//! | `squirrel_tools` | list the tools squirrel offers           | no            |
-//! | `squirrel_call`  | run one of squirrel's tools              | **yes**       |
+//! | `primal_methods` | list the primals, or one's methods       | no            |
+//! | `primal_call`    | call one method on one primal            | **every time** |
+//! | `ask_cursor`     | ask Cursor's cloud agent                 | **every time** |
 //!
 //! Nothing here writes to disk by itself. `edit_file` and `create_file` hand
 //! a proposal to the editor, where the user accepts it or not. `run_command`
-//! and `squirrel_call` can change things, so the agent waits for the user
-//! before each one. Every path is held inside the workspace roots (see
-//! `filesystem::resolve`).
+//! can change things, so the agent waits for the user before each one (or
+//! until the user allows commands for the rest of the chat). Every path is
+//! held inside the workspace roots (see `filesystem::resolve`).
 //!
-//! The two squirrel tools are offered only when squirrel's socket is present.
-//! They are how every tool the organism registers with squirrel reaches Gaia
-//! here without this file learning about each one.
+//! The last three reach past the workspace and live in `reach`. They are
+//! offered only when the user switches them on, and each call needs its own
+//! click. Squirrel, the organism's tool hub, is one of the primals: its
+//! `tool.list` and `tool.execute` are how a tool that any primal registers
+//! with it reaches Gaia here without this file learning about each one.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -34,7 +37,7 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use crate::filesystem::{self, Want};
-use crate::squirrel;
+use crate::reach;
 
 /// Most lines one `read_file` call returns.
 const READ_LINES: usize = 300;
@@ -51,8 +54,12 @@ pub struct ToolCtx {
     pub roots: Vec<PathBuf>,
     /// The open workspace; relative paths start here.
     pub workspace: PathBuf,
-    /// Squirrel's socket, when squirrel is running on this device.
+    /// Squirrel's socket, when squirrel is running on this device and the
+    /// user has switched the primals on. Squirrel knows where the others are.
     pub squirrel: Option<PathBuf>,
+    /// Cursor's command-line agent, when it is installed on this device and
+    /// the user has switched it on.
+    pub cursor: Option<PathBuf>,
 }
 
 /// What a tool produced.
@@ -67,7 +74,7 @@ pub struct Done {
 }
 
 impl Done {
-    const fn text(text: String) -> Self {
+    pub(crate) const fn text(text: String) -> Self {
         Self {
             text,
             proposal: None,
@@ -80,7 +87,7 @@ impl Done {
     clippy::needless_pass_by_value,
     reason = "callers build the properties in place"
 )]
-fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
+pub(crate) fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
     json!({
         "type": "function",
         "function": {
@@ -92,8 +99,8 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
 }
 
 /// The tool list in the form the model engine expects.
-pub fn definitions(with_squirrel: bool) -> Vec<Value> {
-    let mut tools = vec![
+pub fn definitions() -> Vec<Value> {
+    vec![
         tool(
             "read_file",
             "Read a text file. Returns numbered lines, up to 300 per call.",
@@ -151,30 +158,33 @@ pub fn definitions(with_squirrel: bool) -> Vec<Value> {
             json!({ "command": { "type": "string", "description": "A bash command line" } }),
             &["command"],
         ),
-    ];
-    if with_squirrel {
-        tools.push(tool(
-            "squirrel_tools",
-            "List the tools of squirrel, the hub for the organism's own services on this device (health, peers, capabilities, providers). Not for code, files, packages or shell commands.",
-            json!({ "query": { "type": "string", "description": "Only list tools whose name or description contains this word" } }),
-            &[],
-        ));
-        tools.push(tool(
-            "squirrel_call",
-            "Run one of squirrel's tools. The name must be one that squirrel_tools listed. The user must allow each call.",
-            json!({
-                "tool": { "type": "string", "description": "Tool name exactly as squirrel_tools lists it, e.g. 'system.health'" },
-                "args": { "type": "object", "description": "Arguments for the tool (default: none)" },
-            }),
-            &["tool"],
-        ));
-    }
+    ]
+}
+
+/// Every tool offered where the agent is working.
+pub fn offered(ctx: &ToolCtx) -> Vec<Value> {
+    let mut tools = definitions();
+    tools.extend(reach::definitions(
+        ctx.squirrel.is_some(),
+        ctx.cursor.is_some(),
+    ));
     tools
 }
 
 /// Whether the user must allow a call before it runs.
 pub fn needs_approval(name: &str) -> bool {
-    matches!(name, "run_command" | "squirrel_call")
+    name == "run_command" || reach::once_only(name)
+}
+
+/// Whether a call must be allowed one at a time: the user cannot allow this
+/// tool for the rest of a chat.
+pub fn once_only(name: &str) -> bool {
+    reach::once_only(name)
+}
+
+/// What the user should know before allowing this call, if anything.
+pub fn warning(name: &str, args: &Value) -> Option<String> {
+    reach::warning(name, args)
 }
 
 /// Check a call that needs the user's permission before asking for it, so
@@ -182,28 +192,16 @@ pub fn needs_approval(name: &str) -> bool {
 pub async fn precheck(ctx: &ToolCtx, name: &str, args: &Value) -> Result<(), String> {
     match name {
         "run_command" => text_arg(args, "command").map(|_| ()),
-        "squirrel_call" => {
-            let socket = ctx
-                .squirrel
-                .as_deref()
-                .ok_or("squirrel is not running on this device")?;
-            let wanted = text_arg(args, "tool")?;
-            let names = squirrel_names(socket).await?;
-            if names.iter().any(|n| n == wanted) {
-                Ok(())
-            } else {
-                Err(format!(
-                    "squirrel has no tool named '{wanted}'. Its tools are: {}.",
-                    names.join(", ")
-                ))
-            }
-        }
+        other if reach::owns(other) => reach::precheck(ctx, other, args).await,
         _ => Ok(()),
     }
 }
 
 /// One line describing a call, for the user.
 pub fn summary(name: &str, args: &Value) -> String {
+    if reach::owns(name) {
+        return reach::summary(name, args);
+    }
     let s = |key: &str| {
         args.get(key)
             .and_then(Value::as_str)
@@ -240,21 +238,6 @@ pub fn summary(name: &str, args: &Value) -> String {
         "edit_file" => format!("propose a change to {}", s("path")),
         "create_file" => format!("propose a new file {}", s("path")),
         "run_command" => s("command"),
-        "squirrel_tools" => {
-            if s("query").is_empty() {
-                "list squirrel's tools".into()
-            } else {
-                format!("list squirrel's tools: {}", s("query"))
-            }
-        }
-        "squirrel_call" => {
-            let given = squirrel_args(args);
-            if given.as_object().is_some_and(serde_json::Map::is_empty) {
-                format!("squirrel: {}", s("tool"))
-            } else {
-                format!("squirrel: {} {given}", s("tool"))
-            }
-        }
         other => other.to_string(),
     }
 }
@@ -269,10 +252,12 @@ pub async fn run(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Done, String
         "edit_file" => edit_file(ctx, args).await,
         "create_file" => create_file(ctx, args),
         "run_command" => run_command(ctx, args).await,
-        "squirrel_tools" if ctx.squirrel.is_some() => squirrel_tools(ctx, args).await,
-        "squirrel_call" if ctx.squirrel.is_some() => squirrel_call(ctx, args).await,
+        "primal_methods" | "primal_call" if ctx.squirrel.is_some() => {
+            reach::run(ctx, name, args).await
+        }
+        "ask_cursor" if ctx.cursor.is_some() => reach::run(ctx, name, args).await,
         other => {
-            let names: Vec<String> = definitions(ctx.squirrel.is_some())
+            let names: Vec<String> = offered(ctx)
                 .iter()
                 .filter_map(|t| t["function"]["name"].as_str().map(str::to_string))
                 .collect();
@@ -1014,7 +999,7 @@ async fn run_command(ctx: &ToolCtx, args: &Value) -> Result<Done, String> {
 }
 
 /// Ends a command's whole process group when dropped, unless disarmed.
-struct GroupGuard(Option<u32>);
+pub(crate) struct GroupGuard(pub(crate) Option<u32>);
 
 impl Drop for GroupGuard {
     fn drop(&mut self) {
@@ -1029,143 +1014,6 @@ impl Drop for GroupGuard {
                 .status();
         }
     }
-}
-
-/// The `args` of a `squirrel_call`, as an object. Small models sometimes send
-/// the object as a string of JSON.
-fn squirrel_args(args: &Value) -> Value {
-    match args.get("args") {
-        Some(Value::Object(map)) => Value::Object(map.clone()),
-        Some(Value::String(text)) => serde_json::from_str::<Value>(text)
-            .ok()
-            .filter(Value::is_object)
-            .unwrap_or_else(|| json!({})),
-        _ => json!({}),
-    }
-}
-
-/// The names of the tools squirrel lists.
-async fn squirrel_names(socket: &Path) -> Result<Vec<String>, String> {
-    let listed = squirrel::rpc(socket, "tool.list", json!({})).await?;
-    Ok(listed
-        .get("tools")
-        .and_then(Value::as_array)
-        .map_or(&[][..], Vec::as_slice)
-        .iter()
-        .filter_map(|t| t.get("name").and_then(Value::as_str).map(str::to_string))
-        .collect())
-}
-
-async fn squirrel_tools(ctx: &ToolCtx, args: &Value) -> Result<Done, String> {
-    let socket = ctx
-        .squirrel
-        .as_deref()
-        .ok_or("squirrel is not running on this device")?;
-    let listed = squirrel::rpc(socket, "tool.list", json!({})).await?;
-    let word = args
-        .get("query")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_lowercase();
-    let mut out = String::new();
-    let mut shown = 0usize;
-    for entry in listed
-        .get("tools")
-        .and_then(Value::as_array)
-        .map_or(&[][..], Vec::as_slice)
-    {
-        let name = entry.get("name").and_then(Value::as_str).unwrap_or("");
-        let about = entry
-            .get("description")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if name.is_empty()
-            || !(word.is_empty()
-                || name.to_lowercase().contains(&word)
-                || about.to_lowercase().contains(&word))
-        {
-            continue;
-        }
-        let from = entry.get("source").and_then(Value::as_str).unwrap_or("");
-        let _ = write!(out, "{name} — {about}");
-        if !from.is_empty() && from != "Builtin" {
-            let _ = write!(out, " [from {from}]");
-        }
-        if let Some(props) = entry
-            .pointer("/input_schema/properties")
-            .and_then(Value::as_object)
-        {
-            let keys: Vec<&str> = props.keys().map(String::as_str).collect();
-            if !keys.is_empty() {
-                let _ = write!(out, " (args: {})", keys.join(", "));
-            }
-        }
-        out.push('\n');
-        shown += 1;
-    }
-    if shown == 0 {
-        return Ok(Done::text(if word.is_empty() {
-            "Squirrel lists no tools right now.".to_string()
-        } else {
-            format!(
-                "No squirrel tool matches '{word}'. Call squirrel_tools without a query to see all of them."
-            )
-        }));
-    }
-    Ok(Done::text(clip(&out, RESULT_CHARS, 0)))
-}
-
-async fn squirrel_call(ctx: &ToolCtx, args: &Value) -> Result<Done, String> {
-    let socket = ctx
-        .squirrel
-        .as_deref()
-        .ok_or("squirrel is not running on this device")?;
-    let name = text_arg(args, "tool")?;
-    let given = squirrel_args(args);
-    let answer = squirrel::rpc(
-        socket,
-        "tool.execute",
-        json!({ "tool": name, "args": given }),
-    )
-    .await?;
-
-    let failed = answer.get("success").and_then(Value::as_bool) == Some(false);
-    let why = answer.get("error").and_then(Value::as_str).unwrap_or("");
-    let result = if failed && why.contains("not found") {
-        // Squirrel lists its own methods as tools, but its tool runner only
-        // knows a few of them. A listed tool it "cannot find" is one of those
-        // methods, so call it as the method it is.
-        if !squirrel_names(socket).await?.iter().any(|n| n == name) {
-            return Err(format!(
-                "squirrel has no tool named '{name}'. Call squirrel_tools to see its tools."
-            ));
-        }
-        squirrel::rpc(socket, name, given).await?
-    } else if failed {
-        return Err(clip(
-            &format!("squirrel could not run {name}: {why}"),
-            2000,
-            0,
-        ));
-    } else {
-        answer.get("output").cloned().unwrap_or(Value::Null)
-    };
-
-    let text = match result {
-        Value::Null => String::new(),
-        // The tool runner hands its output back as a string of JSON.
-        Value::String(text) => serde_json::from_str::<Value>(&text)
-            .ok()
-            .and_then(|v| serde_json::to_string_pretty(&v).ok())
-            .unwrap_or(text),
-        other => serde_json::to_string_pretty(&other).unwrap_or_default(),
-    };
-    Ok(Done::text(if text.trim().is_empty() {
-        format!("{name} ran and returned nothing.")
-    } else {
-        clip(&text, 6000, 2000)
-    }))
 }
 
 /// Keep the first `head` and last `tail` characters of a long text.
@@ -1208,6 +1056,7 @@ mod tests {
                 roots: vec![dir.join("ws")],
                 workspace: dir.join("ws"),
                 squirrel: None,
+                cursor: None,
             };
             (Self(dir), ctx)
         }
@@ -1612,19 +1461,23 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("no tool named 'delete_everything'"), "{err}");
         assert!(err.contains("read_file"));
-        // Squirrel's tools are not there when squirrel is not.
-        let err = run(&ctx, "squirrel_call", &json!({ "tool": "system.health" }))
-            .await
-            .unwrap_err();
+        // The primals' tools are not there when the primals are switched off.
+        let err = run(
+            &ctx,
+            "primal_call",
+            &json!({ "primal": "beardog", "method": "health.check" }),
+        )
+        .await
+        .unwrap_err();
         assert!(err.contains("no tool named"), "{err}");
-        assert_eq!(definitions(false).len(), 7);
-        assert_eq!(definitions(true).len(), 9);
+        assert!(!err.contains("primal_methods"), "{err}");
+        assert_eq!(definitions().len(), 7);
+        assert_eq!(offered(&ctx).len(), 7);
     }
 
     #[test]
     fn what_can_change_things_needs_a_click() {
         assert!(needs_approval("run_command"));
-        assert!(needs_approval("squirrel_call"));
         for name in [
             "read_file",
             "list_dir",
@@ -1632,28 +1485,10 @@ mod tests {
             "search_text",
             "edit_file",
             "create_file",
-            "squirrel_tools",
+            "primal_methods",
         ] {
             assert!(!needs_approval(name), "{name}");
         }
-    }
-
-    #[test]
-    fn squirrel_args_accept_an_object_or_its_text() {
-        assert_eq!(
-            squirrel_args(&json!({ "args": { "a": 1 } })),
-            json!({ "a": 1 })
-        );
-        assert_eq!(
-            squirrel_args(&json!({ "args": "{\"a\":1}" })),
-            json!({ "a": 1 })
-        );
-        assert_eq!(squirrel_args(&json!({ "args": "not json" })), json!({}));
-        assert_eq!(squirrel_args(&json!({})), json!({}));
-        assert_eq!(
-            summary("squirrel_call", &json!({ "tool": "system.health" })),
-            "squirrel: system.health"
-        );
     }
 
     #[test]

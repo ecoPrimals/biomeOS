@@ -134,6 +134,8 @@ button{cursor:pointer}
 .step.wait{border-color:rgba(210,153,34,.55);background:rgba(210,153,34,.07)}
 .step .ask{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:2px 8px 7px 8px;color:var(--gold)}
 .step .ask .btn{padding:1px 9px;font-size:12px}
+.step .ask .each{color:var(--dim)}
+.step .warn{margin:0 8px 6px;padding:4px 8px;border-left:3px solid var(--red);background:rgba(248,81,73,.09);color:#ffa198;overflow-wrap:anywhere}
 .step .line{padding:0 8px 5px 31px;color:var(--dim);overflow-wrap:anywhere}
 .step.bad .line{color:#ffa198}
 .step details{border-top:1px solid var(--border)}
@@ -150,7 +152,7 @@ button{cursor:pointer}
 .facts b{color:var(--cyan);font-weight:700}
 #ai-input-area{border-top:1px solid var(--border);padding:8px;display:flex;flex-direction:column;gap:6px}
 #ai-input{width:100%;min-height:72px;max-height:240px;resize:vertical;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:8px;line-height:1.45}
-#ai-actions{display:flex;gap:6px;align-items:center}
+#ai-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 #ai-actions label{color:var(--dim);display:flex;align-items:center;gap:5px;cursor:pointer;overflow:hidden;white-space:nowrap}
 #ctx-name{overflow:hidden;text-overflow:ellipsis}
 
@@ -263,6 +265,8 @@ button{cursor:pointer}
         <button class="btn quiet" id="ai-clear" title="Forget this conversation">clear</button>
         <label id="tools-label" title="Let Gaia read and search this workspace, propose edits, and ask to run commands. Off: plain chat about the open file."><input type="checkbox" id="use-tools" checked><span>tools</span></label>
         <label title="Tell Gaia which file is open (with tools) or send its content (without)"><input type="checkbox" id="ctx-file" checked><span id="ctx-name">with open file</span></label>
+        <label id="primals-label" hidden title="Let Gaia list the primals running on this device and call their methods. She asks before every single call. Leave it off for ordinary code work: a small model works better with fewer tools."><input type="checkbox" id="use-primals"><span>primals</span></label>
+        <label id="cursor-label" hidden title="Let Gaia ask Cursor's cloud agent. That sends the question, and whatever its agent reads in this workspace, off this device. She asks before every single question. Off again each time the page loads."><input type="checkbox" id="use-cursor"><span>cursor ☁</span></label>
       </div>
     </div>
   </aside>
@@ -978,6 +982,18 @@ let modelList = []; // [{ name, tools }]
 
 function toolsOn() { return $('use-tools').checked && modelList.some(m => m.tools); }
 
+// The two switches for tools that reach past the workspace. Each is shown
+// only when this device has what it needs, and only counts with tools on.
+function reachOn(which) { return !$(which + '-label').hidden && $('use-' + which).checked; }
+async function loadReach() {
+  let here = {};
+  try { here = await api('/api/reach'); } catch { /* an older server: no switches */ }
+  $('primals-label').hidden = !here.primals;
+  $('cursor-label').hidden = !here.cursor;
+  $('use-primals').checked = !!here.primals && store.get('primals', '0') === '1';
+  $('use-cursor').checked = false; // never carried over: it sends things off this device
+}
+
 // With tools on, only models that can use them are offered. Each mode
 // remembers its own choice.
 function fillModels() {
@@ -1154,7 +1170,7 @@ async function sendAgent() {
   run = { box: null, text: '', steps: new Map(), said: false, thinking: null };
   $('ai-stop').disabled = false;
   $('ai-send').disabled = true;
-  const ask = { t: 'ask', text, model: $('model').value, workspace, open: null, selection: null };
+  const ask = { t: 'ask', text, model: $('model').value, workspace, open: null, selection: null, primals: reachOn('primals'), cursor: reachOn('cursor') };
   const f = current && files.get(current);
   if (f && $('ctx-file').checked) {
     ask.open = current;
@@ -1229,7 +1245,8 @@ function onAgent(j) {
 // model will sometimes say "the tests pass" or "the change was applied" when
 // neither is so; this line is the check on that.
 function factsLine(did) {
-  if (!did || !(did.proposed || did.commands.length || did.refused || did.failed)) return null;
+  const reached = did && did.reached || [];
+  if (!did || !(did.proposed || did.commands.length || reached.length || did.refused || did.failed)) return null;
   const n = (count, one, many) => count + ' ' + (count === 1 ? one : many);
   const parts = [];
   if (did.proposed) parts.push(n(did.proposed, 'change', 'changes') + ' proposed — none is in the file until you click apply');
@@ -1237,6 +1254,7 @@ function factsLine(did) {
     const cmd = c.command.length > 60 ? c.command.slice(0, 57) + '…' : c.command;
     parts.push('ran ' + cmd + ' → ' + (c.exit === 0 ? 'exit code 0 (succeeded)' : c.exit === null ? 'ended by a signal' : 'exit code ' + c.exit + ' (failed)'));
   }
+  for (const r of reached) parts.push(r.length > 70 ? r.slice(0, 67) + '…' : r);
   if (did.refused) parts.push(n(did.refused, 'step', 'steps') + ' you did not allow');
   if (did.failed) parts.push(n(did.failed, 'step', 'steps') + ' failed');
   const line = el('div', 'facts');
@@ -1260,18 +1278,30 @@ function stepRow(j) {
       step.classList.add('busy');
       head.querySelector('.ico').textContent = label;
     };
-    const yes = el('button', 'btn', isCommand ? 'run it' : 'allow');
+    const wants = {
+      run_command: 'Gaia wants to run this command.',
+      primal_call: 'Gaia wants to call this method on this primal.',
+      ask_cursor: "Gaia wants to ask Cursor's cloud agent.",
+    }[j.name] || 'Gaia wants to do this.';
+    const yes = el('button', 'btn', isCommand ? 'run it' : j.once ? 'allow this once' : 'allow');
     const no = el('button', 'btn quiet', isCommand ? "don't run" : "don't allow");
-    const always = el('button', 'btn quiet', isCommand ? 'run every command in this chat' : 'allow every call in this chat');
-    always.title = isCommand
-      ? 'Gaia will run any command she chooses without asking, until you press clear or reload.'
-      : 'Gaia will call any squirrel tool she chooses without asking, until you press clear or reload.';
     yes.addEventListener('click', () => answer({ t: 'allow', id: j.id }, '…'));
     no.addEventListener('click', () => answer({ t: 'deny', id: j.id }, '…'));
-    always.addEventListener('click', () => answer({ t: 'allow', id: j.id, always: true }, '…'));
-    ask.append(el('span', '', isCommand ? 'Gaia wants to run this command.' : 'Gaia wants to call this squirrel tool.'), yes, no, always);
+    ask.append(el('span', '', wants), yes, no);
+    if (j.once) {
+      // These reach past the workspace: each call is allowed by itself, and
+      // there is no way to allow them for a whole chat.
+      ask.append(el('span', 'each', 'Asked every time.'));
+    } else {
+      const always = el('button', 'btn quiet', 'run every command in this chat');
+      always.title = 'Gaia will run any command she chooses without asking, until you press clear or reload.';
+      always.addEventListener('click', () => answer({ t: 'allow', id: j.id, always: true }, '…'));
+      ask.append(always);
+    }
+    if (j.warn) step.append(el('div', 'warn', j.warn));
     step.append(ask);
-    requestAnimationFrame(() => yes.focus({ preventScroll: true }));
+    // Enter lands on the careful answer when the call comes with a warning.
+    requestAnimationFrame(() => (j.warn ? no : yes).focus({ preventScroll: true }));
   }
   return step;
 }
@@ -1585,6 +1615,7 @@ function wire() {
     $('ai-messages').replaceChildren();
   });
   $('use-tools').addEventListener('change', e => { store.set('tools', e.target.checked ? '1' : '0'); fillModels(); });
+  $('use-primals').addEventListener('change', e => store.set('primals', e.target.checked ? '1' : '0'));
   $('ai-input').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendChat(); } });
   $('model').addEventListener('change', e => store.set(toolsOn() ? 'model-tools' : 'model', e.target.value));
   $('term-new').addEventListener('click', newTerminal);
@@ -1618,8 +1649,9 @@ async function start() {
   const saved = store.get('workspace');
   await setWorkspace(asked || (saved && underRoot(saved) ? saved : roots[0]) || '/');
   startEditor();
-  say('system', 'Gaia is here. Models run on this device' + (G.ollama ? ' (' + G.ollama.replace('http://', '') + ')' : '') + '.\nWith tools on, she reads and searches this workspace herself, proposes edits for you to apply, and asks before running any command. Nothing is written until you apply a change and save.');
+  say('system', 'Gaia is here. Models run on this device' + (G.ollama ? ' (' + G.ollama.replace('http://', '') + ')' : '') + '.\nWith tools on, she reads and searches this workspace herself, proposes edits for you to apply, and asks before running any command. Nothing is written until you apply a change and save.\nTick primals (under the message box) when you want her to look at the running primals or call one; she asks before every call.');
   loadModels();
+  loadReach();
   newTerminal();
 }
 

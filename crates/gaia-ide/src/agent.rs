@@ -9,13 +9,17 @@
 //!
 //! Wire format, JSON text frames:
 //! - browser → server
-//!   - `{"t":"ask","text":..,"model":..,"workspace":..,"open":..,"selection":..}`
+//!   - `{"t":"ask","text":..,"model":..,"workspace":..,"open":..,"selection":..,
+//!     "primals":bool,"cursor":bool}` — the last two switch on the tools
+//!     that reach past the workspace (see `reach`); both default to off
 //!   - `{"t":"allow","id":N,"always":bool}` / `{"t":"deny","id":N}`
 //!   - `{"t":"stop"}` / `{"t":"reset"}`
 //! - server → browser
 //!   - `{"t":"delta","text":..}` a piece of the answer
 //!   - `{"t":"tool","id":N,"name":..,"summary":..,"ask":bool}` a tool call;
-//!     `ask` means it waits for `allow` or `deny`
+//!     `ask` means it waits for `allow` or `deny`. With `"once":true` the
+//!     tool cannot be allowed for the rest of the chat (`always` is ignored),
+//!     and `"warn":..` is what the user should read before allowing
 //!   - `{"t":"result","id":N,"ok":bool,"text":..,"proposal":{..}?}`
 //!   - `{"t":"turn"}` the model starts writing again after tools
 //!   - `{"t":"note","text":..}` something the IDE did that the user should
@@ -45,7 +49,7 @@ use tracing::{debug, info};
 use crate::AppState;
 use crate::filesystem::{Want, resolve};
 use crate::tools::{self, ToolCtx};
-use crate::{ollama, squirrel};
+use crate::{ollama, reach, squirrel};
 
 /// Most times the model may be asked in one run.
 const MAX_TURNS: usize = 24;
@@ -101,6 +105,12 @@ struct Ask {
     /// The text selected in it.
     #[serde(default)]
     selection: Option<String>,
+    /// Whether Gaia may list and call the primals running on this device.
+    #[serde(default)]
+    primals: bool,
+    /// Whether Gaia may ask Cursor's cloud agent.
+    #[serde(default)]
+    cursor: bool,
 }
 
 /// One conversation.
@@ -128,6 +138,9 @@ struct Tally {
     proposed: u32,
     /// Commands that ran, with their exit codes (`None`: ended by a signal).
     commands: Vec<(String, Option<i32>)>,
+    /// Calls the user allowed that went past the workspace: to a primal, or
+    /// off this device.
+    reached: Vec<String>,
     /// Calls the user did not allow.
     refused: u32,
     /// Calls that failed.
@@ -143,7 +156,7 @@ impl Tally {
             .collect();
         json!({
             "looked": self.looked, "proposed": self.proposed, "commands": commands,
-            "refused": self.refused, "failed": self.failed,
+            "reached": self.reached, "refused": self.refused, "failed": self.failed,
         })
     }
 }
@@ -284,12 +297,16 @@ async fn run(
         ));
     }
 
+    // The organism's own services and the cloud are offered only when the
+    // user switched them on for this question: a small model given tools
+    // the question does not need chooses worse among the ones it does.
     let ctx = ToolCtx {
         roots: state.config.roots.clone(),
         workspace,
-        squirrel: squirrel::socket(),
+        squirrel: squirrel::socket().filter(|_| ask.primals),
+        cursor: reach::cursor_agent().filter(|_| ask.cursor),
     };
-    let offered = tools::definitions(ctx.squirrel.is_some());
+    let offered = tools::offered(&ctx);
 
     // The system message is rewritten for every question: the workspace and
     // the open file may have changed since the last one.
@@ -447,21 +464,29 @@ async fn one_call(
         tools::precheck(ctx, &name, &args).await.err()
     };
 
-    let ask_first =
-        refused.is_none() && tools::needs_approval(&name) && !convo.allowed.contains(&name);
-    let _ = events
-        .send(json!({
-            "t": "tool", "id": id, "name": name,
-            "summary": tools::summary(&name, &args), "ask": ask_first,
-        }))
-        .await;
+    // Some tools are allowed one call at a time, whatever was allowed before.
+    let once = tools::once_only(&name);
+    let ask_first = refused.is_none()
+        && tools::needs_approval(&name)
+        && (once || !convo.allowed.contains(&name));
+    let mut event = json!({
+        "t": "tool", "id": id, "name": name,
+        "summary": tools::summary(&name, &args), "ask": ask_first,
+    });
+    if ask_first && once {
+        event["once"] = json!(true);
+    }
+    if ask_first && let Some(warning) = tools::warning(&name, &args) {
+        event["warn"] = json!(warning);
+    }
+    let _ = events.send(event).await;
 
     let mut denied = false;
     let outcome = if let Some(why) = refused {
         Err(why)
     } else if ask_first {
         if let Some(always) = permission(inbox, id).await {
-            if always {
+            if always && !once {
                 convo.allowed.insert(name.clone());
             }
             tools::run(ctx, &name, &args).await
@@ -482,6 +507,8 @@ async fn one_call(
                     .tally
                     .commands
                     .push((tools::summary(&name, &args), done.exit));
+            } else if let Some(what) = reach::record(&name, &args) {
+                convo.tally.reached.push(what);
             } else {
                 convo.tally.looked += 1;
             }
@@ -714,7 +741,12 @@ fn system_prompt(ctx: &ToolCtx, ask: &Ask, top: &str, notes: Option<&(String, St
     );
     if ctx.squirrel.is_some() {
         s.push_str(
-            "- squirrel_tools and squirrel_call are only for questions about the organism's own services (health, peers, capabilities). Never use them for code, files, packages or shell work.\n",
+            "- primal_methods and primal_call reach the primals: the organism's own services running on this device. Use them for questions about those services, never for code, files, packages or shell work. Before primal_call, find the method's exact name with primal_methods.\n",
+        );
+    }
+    if ctx.cursor.is_some() {
+        s.push_str(
+            "- ask_cursor sends the question off this device to a cloud model. Use it only when the user asks for Cursor or for a cloud model, never by your own choice.\n",
         );
     }
     s.push_str(
@@ -822,6 +854,122 @@ mod tests {
             FromBrowser::Stop
         ));
         assert!(serde_json::from_str::<FromBrowser>(r#"{"t":"nonsense"}"#).is_err());
+    }
+
+    /// A socket that answers each connection in turn with the next result.
+    #[cfg(unix)]
+    fn answering(path: &std::path::Path, results: Vec<Value>) -> tokio::task::JoinHandle<usize> {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::UnixListener::bind(path).unwrap();
+        tokio::spawn(async move {
+            let mut served = 0;
+            for result in results {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut line = Vec::new();
+                BufReader::new(&mut stream)
+                    .read_until(b'\n', &mut line)
+                    .await
+                    .unwrap();
+                let reply = json!({ "jsonrpc": "2.0", "id": 1, "result": result });
+                stream
+                    .write_all(format!("{reply}\n").as_bytes())
+                    .await
+                    .unwrap();
+                let _ = stream.read(&mut [0u8; 1]).await;
+                served += 1;
+            }
+            served
+        })
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_call_to_a_primal_is_asked_every_time_even_after_allow_always() {
+        let dir = std::env::temp_dir().join(format!(
+            "gaia-ide-agent-{}-{}",
+            std::process::id(),
+            crate::guard::new_token().get(..8).unwrap_or("x")
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hub = dir.join("squirrel.sock");
+        let peer = dir.join("beardog.sock");
+        let hub_task = answering(
+            &hub,
+            vec![json!({ "peers": [
+                { "socket": peer, "capabilities": ["health.check", "crypto.sign"] }
+            ]})],
+        );
+        let peer_task = answering(&peer, vec![json!({ "ok": 1 }), json!({ "ok": 2 })]);
+        let ctx = ToolCtx {
+            roots: vec![dir.clone()],
+            workspace: dir.clone(),
+            squirrel: Some(hub),
+            cursor: None,
+        };
+        let mut convo = Convo::default();
+        let mut made = Vec::new();
+        let (events, mut seen) = mpsc::channel(32);
+        let (answers, mut inbox) = mpsc::channel(8);
+        // The page is not supposed to send `always` for these; if it does,
+        // it must not stick.
+        answers
+            .send(Answer::Allow {
+                id: 1,
+                always: true,
+            })
+            .await
+            .unwrap();
+        answers
+            .send(Answer::Allow {
+                id: 2,
+                always: true,
+            })
+            .await
+            .unwrap();
+        answers.send(Answer::Deny { id: 3 }).await.unwrap();
+
+        let health = json!({ "function": { "name": "primal_call", "arguments": { "primal": "beardog", "method": "health.check" } } });
+        let sign = json!({ "function": { "name": "primal_call", "arguments": { "primal": "beardog", "method": "crypto.sign", "params": { "message": "hi" } } } });
+        for call in [&health, &health, &sign] {
+            one_call(&ctx, &mut convo, call, &mut made, &events, &mut inbox).await;
+        }
+        drop(events);
+        let mut asked = Vec::new();
+        let mut results = Vec::new();
+        while let Some(event) = seen.recv().await {
+            if event["t"] == "tool" {
+                asked.push(event);
+            } else {
+                results.push(event);
+            }
+        }
+        assert_eq!(asked.len(), 3);
+        for event in &asked {
+            assert_eq!(event["ask"], true, "{event}");
+            assert_eq!(event["once"], true, "{event}");
+        }
+        assert!(asked[0].get("warn").is_none(), "{}", asked[0]);
+        assert!(
+            asked[2]["warn"].as_str().unwrap().contains("\"sign\""),
+            "{}",
+            asked[2]
+        );
+        assert!(convo.allowed.is_empty());
+        assert_eq!(results[0]["ok"], true);
+        assert_eq!(results[1]["ok"], true);
+        assert_eq!(results[2]["text"], "You did not allow this.");
+        assert_eq!(
+            convo.tally.reached,
+            [
+                "called beardog: health.check",
+                "called beardog: health.check"
+            ]
+        );
+        assert_eq!(convo.tally.refused, 1);
+        // The refused call never reached the primal.
+        assert_eq!(peer_task.await.unwrap(), 2);
+        assert_eq!(hub_task.await.unwrap(), 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -937,7 +1085,7 @@ mod tests {
 
     #[test]
     fn calls_written_as_text_are_still_calls() {
-        let offered = tools::definitions(false);
+        let offered = tools::definitions();
         let text = "To be sure, I will read it.\n\n```json\n{\"name\": \"read_file\", \"arguments\": {\"path\": \"src/cart.py\", \"start_line\": 1}}\n``}```";
         let calls = calls_in_text(text, &offered);
         assert_eq!(calls.len(), 1);
@@ -1006,6 +1154,7 @@ mod tests {
             roots: vec!["/w".into()],
             workspace: "/w".into(),
             squirrel: None,
+            cursor: None,
         };
         let ask = Ask {
             text: "q".into(),
@@ -1013,6 +1162,8 @@ mod tests {
             workspace: "/w".into(),
             open: Some("/w/src/a.rs".into()),
             selection: Some("let x = 1;".into()),
+            primals: false,
+            cursor: false,
         };
         let notes = ("README.md".to_string(), "Run make test.".to_string());
         let prompt = system_prompt(&ctx, &ask, "src/  README.md", Some(&notes));
@@ -1023,6 +1174,28 @@ mod tests {
         assert!(prompt.contains("Workspace: /w\nIn it: src/  README.md\n"));
         assert!(prompt.contains("has this file open: src/a.rs\n"));
         assert!(prompt.contains("let x = 1;"));
-        assert!(!prompt.contains("squirrel"));
+        // Switched off, the tools that reach past the workspace are not named.
+        assert!(!prompt.contains("primal") && !prompt.contains("ask_cursor"));
+        let reaching = ToolCtx {
+            squirrel: Some("/run/squirrel.sock".into()),
+            cursor: Some("/bin/cursor-agent".into()),
+            ..ctx
+        };
+        let prompt = system_prompt(&reaching, &ask, "", None);
+        assert!(prompt.contains("- primal_methods and primal_call reach the primals"));
+        assert!(prompt.contains("- ask_cursor sends the question off this device"));
+    }
+
+    #[test]
+    fn the_switches_are_off_unless_the_page_sends_them() {
+        let plain: FromBrowser =
+            serde_json::from_str(r#"{"t":"ask","text":"hi","model":"m","workspace":"/w"}"#)
+                .unwrap();
+        assert!(matches!(plain, FromBrowser::Ask(a) if !a.primals && !a.cursor));
+        let on: FromBrowser = serde_json::from_str(
+            r#"{"t":"ask","text":"hi","model":"m","workspace":"/w","primals":true,"cursor":true}"#,
+        )
+        .unwrap();
+        assert!(matches!(on, FromBrowser::Ask(a) if a.primals && a.cursor));
     }
 }

@@ -24,6 +24,7 @@
 //! │  /api/terminal      → WebSocket to a shell on a pty      │
 //! │  /api/agent         → WebSocket: Gaia using her tools    │
 //! │  /api/models        → the engine's models, tools or not  │
+//! │  /api/reach         → are primals / Cursor's agent here  │
 //! │  /api/ollama/*      → proxy to the local model engine    │
 //! │  /api/forge/*       → proxy to Forgejo                   │
 //! │  /api/status        → what was found at start            │
@@ -60,6 +61,7 @@ mod git;
 mod guard;
 mod ollama;
 mod proxy;
+mod reach;
 mod squirrel;
 mod terminal;
 mod tools;
@@ -304,6 +306,7 @@ fn router(state: Arc<AppState>, vendor_dir: &Path) -> Router {
         // Gaia with tools, and which models can use them
         .route("/api/agent", get(agent::agent))
         .route("/api/models", get(ollama::models))
+        .route("/api/reach", get(reach::available))
         // Services carried through this origin
         .route("/api/forge/{*path}", get(proxy::forge_proxy).post(proxy::forge_proxy))
         .route("/api/ollama/{*path}", get(proxy::ollama_proxy).post(proxy::ollama_proxy))
