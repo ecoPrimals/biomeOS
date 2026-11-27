@@ -730,9 +730,21 @@ async fn edit_file(ctx: &ToolCtx, args: &Value) -> Result<Done, String> {
                         " Its first line is at line {line}, but the lines after it differ. The file reads:\n{lines}\nCopy old_text from these lines exactly."
                     );
                 }
-                None => {
-                    why.push_str(" Read the file and copy the lines you want to replace exactly.");
-                }
+                None => match closest_lines(&text, old) {
+                    // The usual cause: one character differs, such as the
+                    // kind of quote. Show the model the file's own lines.
+                    Some((line, lines)) => {
+                        let _ = write!(
+                            why,
+                            " The closest text in the file is at line {line}, and it is not the same as your old_text (compare quotes, spacing and names):\n{lines}\nCopy old_text from these lines exactly."
+                        );
+                    }
+                    None => {
+                        why.push_str(
+                            " Read the file and copy the lines you want to replace exactly.",
+                        );
+                    }
+                },
             }
             Err(why)
         }
@@ -838,6 +850,77 @@ fn find_ignoring_indent(text: &str, old: &str) -> Loose {
         }
         many => Loose::Many(many.len()),
     }
+}
+
+/// How alike two lines must be for one to be offered as "the closest".
+const CLOSE_ENOUGH: f64 = 0.7;
+
+/// The place in `text` most like `old`, when nothing matches it: the line
+/// most like the first line of `old`, with as many lines after it as `old`
+/// has. `None` when no line is close, or several are equally close.
+fn closest_lines(text: &str, old: &str) -> Option<(usize, String)> {
+    let wanted: Vec<&str> = old.trim_matches('\n').lines().collect();
+    let first = wanted.iter().position(|line| !line.trim().is_empty())?;
+    let opening = pairs(wanted.get(first)?.trim());
+    if opening.len() < 4 {
+        return None;
+    }
+    let file: Vec<&str> = text.lines().collect();
+    let mut best: Option<(usize, f64)> = None;
+    let mut tied = false;
+    for (at, line) in file.iter().enumerate() {
+        let score = likeness(&opening, &pairs(line.trim()));
+        if score < CLOSE_ENOUGH {
+            continue;
+        }
+        match best {
+            Some((_, top)) if score < top => {}
+            Some((_, top)) if (score - top).abs() < f64::EPSILON => tied = true,
+            _ => {
+                best = Some((at, score));
+                tied = false;
+            }
+        }
+    }
+    let (at, _) = best.filter(|_| !tied)?;
+    let shown = file
+        .iter()
+        .skip(at)
+        .take((wanted.len() - first).clamp(1, 40))
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some((at + 1, shown))
+}
+
+/// The pairs of neighbouring characters in a line, sorted.
+fn pairs(line: &str) -> Vec<(char, char)> {
+    let chars: Vec<char> = line.chars().take(400).collect();
+    let mut pairs: Vec<(char, char)> = chars.windows(2).map(|w| (w[0], w[1])).collect();
+    pairs.sort_unstable();
+    pairs
+}
+
+/// How alike two lines are, from 0 (nothing shared) to 1 (the same pairs):
+/// twice the pairs they share over the pairs they have.
+fn likeness(a: &[(char, char)], b: &[(char, char)]) -> f64 {
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let (mut i, mut j, mut shared) = (0, 0, 0_u32);
+    while let (Some(x), Some(y)) = (a.get(i), b.get(j)) {
+        match x.cmp(y) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => {
+                shared += 1;
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    let total = u32::try_from(a.len() + b.len()).unwrap_or(u32::MAX);
+    f64::from(2 * shared) / f64::from(total)
 }
 
 fn create_file(ctx: &ToolCtx, args: &Value) -> Result<Done, String> {
@@ -1332,6 +1415,56 @@ mod tests {
         .unwrap_err();
         assert!(near.contains("first line is at line 2"), "{near}");
         assert!(near.contains("        return 0"), "{near}");
+    }
+
+    /// A model that writes the other kind of quote is shown the file's line,
+    /// not told only to "copy exactly" (the 14b coder went round on this
+    /// until it was stopped).
+    #[tokio::test]
+    async fn an_edit_that_is_one_character_off_is_shown_the_closest_line() {
+        let (s, ctx) = Scratch::new("closest");
+        std::fs::write(
+            s.0.join("ws/src/cart.py"),
+            "def subtotal(items):\n    total = 0\n    for item in items:\n        total += item[\"price\"]\n    return total\n",
+        )
+        .unwrap();
+        let off = run(
+            &ctx,
+            "edit_file",
+            &json!({ "path": "src/cart.py", "old_text": "total += item['price']", "new_text": "total += item['price'] * item['qty']" }),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            off.contains("closest text in the file is at line 4"),
+            "{off}"
+        );
+        assert!(off.contains("        total += item[\"price\"]"), "{off}");
+
+        // Nothing like it anywhere: no line is offered.
+        let nowhere = run(
+            &ctx,
+            "edit_file",
+            &json!({ "path": "src/cart.py", "old_text": "import numpy as np", "new_text": "x" }),
+        )
+        .await
+        .unwrap_err();
+        assert!(nowhere.contains("Read the file"), "{nowhere}");
+        assert!(!nowhere.contains("closest"), "{nowhere}");
+    }
+
+    #[test]
+    fn likeness_is_one_for_the_same_line_and_low_for_another() {
+        let a = pairs("total += item[\"price\"]");
+        assert!((likeness(&a, &a) - 1.0).abs() < f64::EPSILON);
+        assert!(likeness(&a, &pairs("total += item['price']")) >= CLOSE_ENOUGH);
+        assert!(likeness(&a, &pairs("return round(x, 2)")) < 0.3);
+        assert!(likeness(&a, &[]).abs() < f64::EPSILON);
+        // Two lines equally close: neither is offered.
+        assert_eq!(
+            closest_lines("x = a['k']\nx = a['k']\n", "x = a[\"k\"]"),
+            None
+        );
     }
 
     #[tokio::test]

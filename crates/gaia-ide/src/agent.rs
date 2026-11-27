@@ -38,7 +38,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
-use tracing::info;
+use tracing::{debug, info};
 
 use crate::AppState;
 use crate::filesystem::{Want, resolve};
@@ -47,6 +47,9 @@ use crate::{ollama, squirrel};
 
 /// Most times the model may be asked in one run.
 const MAX_TURNS: usize = 24;
+
+/// Repeats refused in a row before a run is ended as going in circles.
+const MAX_CIRCLING: usize = 3;
 /// Context window asked of the engine.
 const NUM_CTX: u64 = 16_384;
 /// Most characters of history sent to the model; older tool results are
@@ -304,6 +307,7 @@ async fn run(
 
     let mut made: Vec<String> = Vec::new();
     let mut nudges = 0;
+    let mut circling = 0;
     for turn in 0..MAX_TURNS {
         make_room(&mut convo.messages, HISTORY_CHARS);
         if turn > 0 {
@@ -343,7 +347,21 @@ async fn run(
         }
 
         for call in &reply.tool_calls {
-            one_call(&ctx, convo, call, &mut made, &events, &mut inbox).await;
+            if one_call(&ctx, convo, call, &mut made, &events, &mut inbox).await {
+                circling += 1;
+            } else {
+                circling = 0;
+            }
+        }
+        // Told three times in a row that it is repeating itself, a model
+        // will not find another way: stop here instead of using up every
+        // round on the same step.
+        if circling >= MAX_CIRCLING {
+            return Err(
+                "Gaia kept repeating a step after being told it had already been tried, so she was stopped. \
+                 Ask again in other words, or try a different model."
+                    .to_string(),
+            );
         }
     }
     Err(format!(
@@ -353,6 +371,9 @@ async fn run(
 
 /// Carry out one tool call: check it, ask the user when it needs asking,
 /// run it, and give the result to the page and to the model.
+///
+/// Returns `true` when the call was refused as a repeat of one already made
+/// twice: the sign of a model going in circles.
 async fn one_call(
     ctx: &ToolCtx,
     convo: &mut Convo,
@@ -360,10 +381,14 @@ async fn one_call(
     made: &mut Vec<String>,
     events: &mpsc::Sender<Value>,
     inbox: &mut mpsc::Receiver<Answer>,
-) {
+) -> bool {
     let (name, args) = unpack(call);
     convo.calls += 1;
     let id = convo.calls;
+    debug!(
+        "agent: call {id}: {name} {}",
+        tools::clip(&args.to_string(), 2_000, 0)
+    );
 
     // The same look a third time means the model is going in circles. A
     // command is different: running the tests again after a change is the
@@ -377,7 +402,8 @@ async fn one_call(
     made.push(mark);
     // Checked before the user is asked, so they are never asked to allow
     // something that cannot run.
-    let refused = if repeats >= 2 {
+    let circling = repeats >= 2;
+    let refused = if circling {
         Some("You have already made this exact call twice. Use the results above, or try something different.".to_string())
     } else {
         tools::precheck(ctx, &name, &args).await.err()
@@ -450,6 +476,7 @@ async fn one_call(
     convo
         .messages
         .push(json!({ "role": "tool", "tool_name": name, "content": text }));
+    circling
 }
 
 /// Whether an answer ends by announcing a step rather than taking it
@@ -499,10 +526,15 @@ fn calls_in_text(answer: &str, offered: &[Value]) -> Vec<Value> {
     {
         from = at + 1;
         let Some(rest) = answer.get(at..) else { break };
-        let Some(Ok(value)) = serde_json::Deserializer::from_str(rest)
+        let strict = serde_json::Deserializer::from_str(rest)
             .into_iter::<Value>()
-            .next()
-        else {
+            .next();
+        // How far the object reaches in the answer, when that is known.
+        let (value, used) = if let Some(Ok(value)) = strict {
+            (value, None)
+        } else if let Some((value, used)) = requoted(rest) {
+            (value, Some(used))
+        } else {
             continue;
         };
         let name = value.get("name").and_then(Value::as_str).unwrap_or("");
@@ -511,10 +543,70 @@ fn calls_in_text(answer: &str, offered: &[Value]) -> Vec<Value> {
             calls.push(json!({ "function": { "name": name, "arguments": args } }));
             // Skip past this object so nothing inside it is read as a call.
             from = at
-                + serde_json::to_string(&value).map_or(1, |text| text.len().min(rest.len()).max(1));
+                + used.unwrap_or_else(|| {
+                    serde_json::to_string(&value)
+                        .map_or(1, |text| text.len().min(rest.len()).max(1))
+                });
         }
     }
     calls
+}
+
+/// Read an object whose strings are partly in single quotes, the way a
+/// model trained on Python writes them: `{"old_text": 'a["b"]'}`. Returns
+/// the object and how many bytes of `text` it took.
+///
+/// `text` starts at the opening brace. Strings in double quotes are left as
+/// they are; a string in single quotes becomes the same characters as a JSON
+/// string.
+fn requoted(text: &str) -> Option<(Value, usize)> {
+    let mut json = String::with_capacity(text.len());
+    let mut depth = 0_usize;
+    // The quote the string being read was opened with.
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (at, c) in text.char_indices() {
+        let Some(open) = quote else {
+            match c {
+                '"' | '\'' => {
+                    quote = Some(c);
+                    json.push('"');
+                    continue;
+                }
+                '{' | '[' => depth += 1,
+                '}' | ']' => depth = depth.checked_sub(1)?,
+                _ => {}
+            }
+            json.push(c);
+            if depth == 0 {
+                let value = serde_json::from_str(&json).ok()?;
+                return Some((value, at + c.len_utf8()));
+            }
+            continue;
+        };
+        if escaped {
+            escaped = false;
+            // `\'` means a plain quote, which JSON writes without the slash.
+            if c == '\'' {
+                json.pop();
+            }
+            json.push(c);
+        } else if c == '\\' {
+            escaped = true;
+            json.push(c);
+        } else if c == open {
+            quote = None;
+            json.push('"');
+        } else if c == '"' {
+            // A double quote inside a single-quoted string.
+            json.push_str("\\\"");
+        } else if c == '\n' {
+            json.push_str("\\n");
+        } else {
+            json.push(c);
+        }
+    }
+    None
 }
 
 /// Wait for the user's answer about call `id`. `Some(always)` when allowed.
@@ -838,6 +930,29 @@ mod tests {
             .is_empty()
         );
         assert!(calls_in_text("fn main() { let x = {1}; } and { broken", &offered).is_empty());
+
+        // Strings in single quotes, as the 14b coder writes them when the
+        // text it is quoting has double quotes in it.
+        let python = "```json\n{\n  \"name\": \"edit_file\",\n  \"arguments\": {\n    \"path\": \"src/cart.py\",\n    \"old_text\": 'total += item[\"price\"]',\n    \"new_text\": 'total += item[\"price\"] * item[\"qty\"]'\n  }\n}\n``` and then {\"name\":\"list_dir\",\"arguments\":{}}";
+        let calls = calls_in_text(python, &offered);
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(
+            unpack(&calls[0]),
+            (
+                "edit_file".to_string(),
+                json!({
+                    "path": "src/cart.py",
+                    "old_text": "total += item[\"price\"]",
+                    "new_text": "total += item[\"price\"] * item[\"qty\"]"
+                })
+            )
+        );
+        assert_eq!(unpack(&calls[1]).0, "list_dir");
+        let (value, used) = requoted("{'a': 'it\\'s', 'b': ['x\ny']} tail").unwrap();
+        assert_eq!(value, json!({ "a": "it's", "b": ["x\ny"] }));
+        assert_eq!(used, "{'a': 'it\\'s', 'b': ['x\ny']}".len());
+        assert!(requoted("{'never closed").is_none());
+        assert!(requoted("{ let x = 'c'; }").is_none());
         assert!(
             calls_in_text(
                 "{\"name\": \"read_file\", \"arguments\": \"src/a.rs\"}",
