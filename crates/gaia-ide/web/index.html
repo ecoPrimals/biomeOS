@@ -1207,6 +1207,9 @@ function onAgent(j) {
     const step = run.steps.get(j.id);
     if (step) finishStep(step, j);
     if (j.proposal) addToChat(proposalCard(j.proposal));
+  } else if (j.t === 'note') {
+    closeBox();
+    addToChat(el('div', 'faintnote', j.text));
   } else if (j.t === 'error') {
     closeBox();
     say('error', j.error);

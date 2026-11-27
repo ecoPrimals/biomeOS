@@ -18,6 +18,8 @@
 //!     `ask` means it waits for `allow` or `deny`
 //!   - `{"t":"result","id":N,"ok":bool,"text":..,"proposal":{..}?}`
 //!   - `{"t":"turn"}` the model starts writing again after tools
+//!   - `{"t":"note","text":..}` something the IDE did that the user should
+//!     know of (it unloaded another model to make room)
 //!   - `{"t":"error","error":..}`
 //!   - `{"t":"done","how":"finished"|"stopped"|"failed","did":{..}}` — `did`
 //!     is the IDE's own count of what the run really did (see `Tally`)
@@ -320,7 +322,7 @@ async fn run(
             "stream": true,
             "options": { "num_ctx": NUM_CTX, "temperature": 0.2 },
         });
-        let mut reply = ollama::chat_stream(&base, &body, &events).await?;
+        let mut reply = chat(&base, &body, &ask.model, &events).await?;
         if reply.tool_calls.is_empty() {
             reply.tool_calls = calls_in_text(&reply.content, &offered);
         }
@@ -367,6 +369,42 @@ async fn run(
     Err(format!(
         "Gaia stopped after {MAX_TURNS} rounds of tool use without reaching an answer. Ask again to let her continue from here."
     ))
+}
+
+/// One turn of the model. When another model fills the graphics card and
+/// the engine did not make room for this one, room is made, once, and the
+/// user is told.
+async fn chat(
+    base: &str,
+    body: &Value,
+    model: &str,
+    events: &mpsc::Sender<Value>,
+) -> Result<ollama::Turn, String> {
+    let why = match ollama::chat_stream(base, body, events).await {
+        Err(why) if ollama::card_is_full(&why) => why,
+        other => return other,
+    };
+    let dropped = ollama::make_room(base, model).await;
+    if dropped.is_empty() {
+        return Err(format!(
+            "The graphics card has no room to load {model}, and no other model is loaded that could be let go. Something else is using the card. (The engine said: {why})"
+        ));
+    }
+    let _ = events
+        .send(json!({ "t": "note", "text": format!(
+            "The graphics card was full, so {} was unloaded to make room for {model}.",
+            dropped.join(" and ")
+        )}))
+        .await;
+    ollama::chat_stream(base, body, events).await.map_err(|again| {
+        if ollama::card_is_full(&again) {
+            format!(
+                "The graphics card has no room to load {model}, even with the other models unloaded. Try a smaller model. (The engine said: {again})"
+            )
+        } else {
+            again
+        }
+    })
 }
 
 /// Carry out one tool call: check it, ask the user when it needs asking,
