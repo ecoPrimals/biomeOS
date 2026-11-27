@@ -111,10 +111,12 @@ pub struct AppState {
 
 /// What `--help` prints.
 const HELP: &str = "\
-Gaia IDE: the editor, served by this one program to this device's browser.
+Gaia IDE: the editor, served by this one program to its window or to this
+device's browser.
 
-Usage: gaia-ide            start it and open the page (or, when it is
-                           already running, open the page of that one)
+Usage: gaia-ide            start it and open its window, or its page in the
+                           browser when the window program is not here (when
+                           it is already running, open that one's)
        gaia-ide --help     print this
        gaia-ide --version  print the version
 
@@ -122,7 +124,11 @@ It takes no other arguments. Settings are read from the environment:
   GAIA_IDE_PORT        port to listen on (default 3142)
   GAIA_IDE_BIND        address to listen on (default 127.0.0.1)
   GAIA_IDE_ROOTS       folders the IDE may open, separated by ':'
-  GAIA_IDE_NO_BROWSER  set to any value to not open the browser
+  GAIA_IDE_FACE        `window` or `browser`; unset, the window when its
+                       program is here, else the page in the browser
+  GAIA_IDE_WINDOW      the program that draws the window (default:
+                       gaia-ide-window beside this program)
+  GAIA_IDE_NO_BROWSER  set to any value to open nothing at all
   GAIA_IDE_OLLAMA      the model engine's address
   GAIA_IDE_BRAIN       `engine` to ask the model engine directly; otherwise
                        chat goes through squirrel when squirrel can carry it
@@ -208,9 +214,7 @@ async fn async_main() {
         {
             // Started twice, like any desktop app: show the one already open.
             info!("Gaia IDE is already running at {url}");
-            if config.open_browser {
-                open_browser(&url);
-            }
+            open_face(&config.face, &url, addr.port(), WINDOW_SETTLE).await;
             return;
         }
         Err(e) => {
@@ -224,7 +228,7 @@ async fn async_main() {
     let token = guard::new_token();
     let token_file = write_token_file(&token, addr.port());
     let allowed_hosts = config.allowed_hosts();
-    let open_browser_after = config.open_browser;
+    let face = config.face.clone();
     let vendor_dir = config.vendor_dir.clone();
 
     let state = Arc::new(AppState {
@@ -251,10 +255,11 @@ async fn async_main() {
         );
     }
 
-    if open_browser_after {
+    if face != config::Face::Nothing {
+        let port = addr.port();
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-            open_browser(&url);
+            open_face(&face, &url, port, WINDOW_SETTLE).await;
         });
     }
 
@@ -474,6 +479,88 @@ fn write_token_file(token: &str, port: u16) -> Option<PathBuf> {
     }
 }
 
+/// How long a window is watched after it is started. One that cannot open
+/// (no display, a program too old to know `ide`) ends well within this.
+const WINDOW_SETTLE: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// Open what the user is to see. A window that cannot be opened is said in
+/// the log, and the page is opened in its place.
+async fn open_face(face: &config::Face, url: &str, port: u16, settle: std::time::Duration) {
+    match face {
+        config::Face::Nothing => {}
+        config::Face::Browser => open_browser(url),
+        config::Face::Window(program) => {
+            let log = config::runtime_dir().join("gaia-ide-window.log");
+            match open_window(program, port, settle, Some(&log)).await {
+                Ok(()) => info!("   Window: {}", program.display()),
+                Err(why) => {
+                    warn!(
+                        "the window could not be opened ({why}; what it said is in {}); \
+                         opening the page instead",
+                        log.display()
+                    );
+                    open_browser(url);
+                }
+            }
+        }
+    }
+}
+
+/// Start the program that draws the IDE's window, pointed at this server.
+/// What it writes is added to `log` (beside the token file, when run for
+/// real), which is started afresh once it has grown past a megabyte.
+async fn open_window(
+    program: &std::path::Path,
+    port: u16,
+    settle: std::time::Duration,
+    log: Option<&std::path::Path>,
+) -> Result<(), String> {
+    use std::process::Stdio;
+
+    // Added to, never overwritten: a window opened earlier may still be
+    // writing to the same file.
+    let log = log.and_then(|path| {
+        let grown = std::fs::metadata(path).is_ok_and(|meta| meta.len() > 1 << 20);
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .ok()?;
+        if grown {
+            let _ = file.set_len(0);
+        }
+        Some(file)
+    });
+    let out = |log: &Option<std::fs::File>| {
+        log.as_ref()
+            .and_then(|file| file.try_clone().ok())
+            .map_or_else(Stdio::null, Stdio::from)
+    };
+    let mut window = std::process::Command::new(program)
+        .args(["ide", "--port", &port.to_string()])
+        .stdin(Stdio::null())
+        .stdout(out(&log))
+        .stderr(out(&log))
+        .spawn()
+        .map_err(|e| format!("{}: {e}", program.display()))?;
+
+    tokio::time::sleep(settle).await;
+    match window.try_wait() {
+        Ok(Some(status)) if !status.success() => {
+            Err(format!("{} ended at once ({status})", program.display()))
+        }
+        Ok(Some(_)) => Ok(()),
+        _ => {
+            // Still open. Wait for it to be closed, so it leaves nothing
+            // behind while this server runs on.
+            std::thread::spawn(move || {
+                let _ = window.wait();
+            });
+            Ok(())
+        }
+    }
+}
+
 /// Open the default browser
 fn open_browser(url: &str) {
     #[cfg(target_os = "windows")]
@@ -518,7 +605,97 @@ async fn shutdown_signal() {
 
 #[cfg(test)]
 mod tests {
-    use super::arguments;
+    use std::time::Duration;
+
+    use super::{arguments, open_window};
+
+    /// A folder of this test's own; gone when the test is done with it.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "gaia-ide-face-{tag}-{}-{:x}",
+                std::process::id(),
+                rand::random::<u32>()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A stand-in for the window program: a shell script in a folder of its own.
+    #[cfg(unix)]
+    fn program(script: &str) -> (Scratch, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = Scratch::new("window");
+        let path = folder.0.join("gaia-ide-window");
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (folder, path)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_window_is_started_with_this_servers_port_and_its_words_are_kept() {
+        let (folder, path) = program("echo \"asked: $*\"; echo trouble >&2; sleep 0.6");
+        let log = folder.0.join("window.log");
+        let opened = open_window(&path, 3999, Duration::from_millis(300), Some(&log)).await;
+        assert_eq!(
+            opened,
+            Ok(()),
+            "a window still open after the wait counts as opened"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "asked: ide --port 3999\ntrouble\n"
+        );
+
+        // A second window adds to what the first one wrote.
+        let (_other, quick) = program("echo second");
+        let opened = open_window(&quick, 4000, Duration::from_millis(300), Some(&log)).await;
+        assert_eq!(opened, Ok(()));
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "asked: ide --port 3999\ntrouble\nsecond\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_window_that_ends_at_once_with_an_error_is_not_counted_as_opened() {
+        // What an older petalTongue does with a subcommand it does not know.
+        let (_folder, path) = program("exit 2");
+        let opened = open_window(&path, 3999, Duration::from_millis(300), None).await;
+        let why = opened.unwrap_err();
+        assert!(why.contains("ended at once"), "{why}");
+        assert!(why.contains("exit status: 2"), "{why}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_window_closed_quickly_by_the_user_is_not_a_failure() {
+        let (_folder, path) = program("exit 0");
+        let opened = open_window(&path, 3999, Duration::from_millis(300), None).await;
+        assert_eq!(opened, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_window_program_that_is_not_there_says_so() {
+        let missing = std::path::Path::new("/nonexistent/gaia-ide-window");
+        let opened = open_window(missing, 3999, Duration::from_millis(10), None).await;
+        assert!(
+            opened
+                .unwrap_err()
+                .starts_with("/nonexistent/gaia-ide-window: ")
+        );
+    }
 
     fn given(words: &[&str]) -> Result<Option<String>, String> {
         arguments(words.iter().map(ToString::to_string))
