@@ -103,7 +103,58 @@ pub struct AppState {
     pub models: tokio::sync::Mutex<Option<(std::time::Instant, serde_json::Value)>>,
 }
 
+/// What `--help` prints.
+const HELP: &str = "\
+Gaia IDE: the editor, served by this one program to this device's browser.
+
+Usage: gaia-ide            start it and open the page (or, when it is
+                           already running, open the page of that one)
+       gaia-ide --help     print this
+       gaia-ide --version  print the version
+
+It takes no other arguments. Settings are read from the environment:
+  GAIA_IDE_PORT        port to listen on (default 3142)
+  GAIA_IDE_BIND        address to listen on (default 127.0.0.1)
+  GAIA_IDE_ROOTS       folders the IDE may open, separated by ':'
+  GAIA_IDE_NO_BROWSER  set to any value to not open the browser
+  GAIA_IDE_OLLAMA      the model engine's address
+  GAIA_IDE_FORGE       the forge's address
+  GAIA_IDE_HOSTS       more host names the page may be reached by
+  GAIA_IDE_SHELL       the shell the terminal runs
+  GAIA_IDE_VENDOR      folder of editor scripts, when not built in
+";
+
+/// Read the command line. `Ok(Some(text))`: print the text and end.
+/// `Ok(None)`: start. `Err`: say what is wrong and end.
+///
+/// Anything unknown is refused, so that a mistyped word never starts the
+/// server or opens a browser window.
+fn arguments(mut given: impl Iterator<Item = String>) -> Result<Option<String>, String> {
+    match (given.next().as_deref(), given.next()) {
+        (None, _) => Ok(None),
+        (Some("--help" | "-h" | "help"), None) => Ok(Some(HELP.to_string())),
+        (Some("--version" | "-V"), None) => {
+            Ok(Some(format!("gaia-ide {}\n", env!("CARGO_PKG_VERSION"))))
+        }
+        (Some(word), _) => Err(format!(
+            "gaia-ide does not take '{word}'. It is set through the environment; see gaia-ide --help."
+        )),
+    }
+}
+
 fn main() {
+    match arguments(std::env::args().skip(1)) {
+        Ok(None) => {}
+        Ok(Some(text)) => {
+            print!("{text}");
+            return;
+        }
+        Err(why) => {
+            eprintln!("{why}");
+            std::process::exit(2);
+        }
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -436,4 +487,38 @@ async fn shutdown_signal() {
         () = terminate => {}
     }
     info!("Shutdown signal received");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::arguments;
+
+    fn given(words: &[&str]) -> Result<Option<String>, String> {
+        arguments(words.iter().map(ToString::to_string))
+    }
+
+    #[test]
+    fn only_no_arguments_starts_the_ide() {
+        assert_eq!(given(&[]), Ok(None));
+        for help in ["--help", "-h", "help"] {
+            let text = given(&[help]).unwrap().unwrap();
+            assert!(text.contains("GAIA_IDE_PORT"), "{text}");
+        }
+        assert!(
+            given(&["--version"])
+                .unwrap()
+                .unwrap()
+                .starts_with("gaia-ide ")
+        );
+        // A mistyped or unknown word must not start anything.
+        for words in [
+            &["--hlep"][..],
+            &["--port", "3143"],
+            &["--help", "more"],
+            &["/some/folder"],
+        ] {
+            let why = given(words).unwrap_err();
+            assert!(why.contains("see gaia-ide --help"), "{why}");
+        }
+    }
 }
