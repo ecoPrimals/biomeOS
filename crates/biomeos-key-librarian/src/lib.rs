@@ -9,3 +9,4 @@ pub mod identity;
 pub mod intake;
 pub mod ipc;
 pub mod policy;
+pub mod vps;

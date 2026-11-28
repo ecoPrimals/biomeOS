@@ -1,0 +1,24 @@
+# gaia-capability-policy/v1
+schema = "gaia.capability-policy/v1"
+
+[[handles]]
+handle = "hetzner-canary"
+state = "null"
+principals = []
+operations = [
+  "hetzner.servers.read",
+  "hetzner.server.plan",
+]
+
+[handles.provider]
+host = "api.hetzner.cloud"
+methods = ["GET"]
+paths = ["/v1/servers"]
+
+[handles.approvals]
+required = false
+
+[handles.budget]
+max_spend_usd = 20
+allowed_regions = ["fsn1"]
+allowed_sizes = ["cx23"]

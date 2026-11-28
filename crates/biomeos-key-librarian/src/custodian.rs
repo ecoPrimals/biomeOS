@@ -22,8 +22,8 @@ use crate::custody::{
     RedirectPolicy, SecretCustody,
 };
 use crate::policy::{
-    CapabilityState, DNS_READ_PATH_TEMPLATE, HttpMethod, Operation, Policy, ProviderPolicy,
-    TOKEN_VERIFY_PATH, ZONES_READ_PATH, provider_path_allowed,
+    CapabilityState, DNS_READ_PATH_TEMPLATE, HETZNER_SERVERS_PATH, HttpMethod, Operation, Policy,
+    ProviderPolicy, TOKEN_VERIFY_PATH, ZONES_READ_PATH, provider_path_allowed,
 };
 
 const JSONRPC_VERSION: &str = "2.0";
@@ -32,7 +32,8 @@ const INVALID_REQUEST: i64 = -32600;
 const INVALID_PARAMS: i64 = -32602;
 const INTERNAL_ERROR: i64 = -32603;
 const UNAUTHORIZED: i64 = -32001;
-const ALLOWED_HOST: &str = "api.cloudflare.com";
+const CLOUDFLARE_HOST: &str = "api.cloudflare.com";
+const HETZNER_HOST: &str = "api.hetzner.cloud";
 
 pub type IdentityFuture<'a> =
     Pin<Box<dyn Future<Output = Result<IdentityVerification, CustodianError>> + Send + 'a>>;
@@ -292,7 +293,7 @@ where
             && item.principals.iter().any(|principal| principal == subject)
             && item.operations.contains(&operation)
             && !item.approvals.required
-            && item.budget.max_spend_usd == 0
+            && (item.budget.max_spend_usd == 0 || operation.allows_budget())
             && item.provider.host == request.host
             && item.provider.methods.contains(&request.method)
             && item
@@ -350,29 +351,32 @@ fn rpc_error(id: u64, code: i64, message: &'static str) -> JsonRpcResponse {
 }
 
 fn valid_import_provider(provider: &ProviderPolicy) -> bool {
-    provider.host == ALLOWED_HOST
-        && provider.methods == [HttpMethod::Get]
-        && !provider.paths.is_empty()
-        && provider.paths.iter().all(|path| {
+    if provider.methods != [HttpMethod::Get] || provider.paths.is_empty() {
+        return false;
+    }
+    match provider.host.as_str() {
+        CLOUDFLARE_HOST => provider.paths.iter().all(|path| {
             matches!(
                 path.as_str(),
-                "/client/v4/user/tokens/verify"
-                    | "/client/v4/zones"
-                    | "/client/v4/zones/{zone_id}/dns_records"
+                TOKEN_VERIFY_PATH | ZONES_READ_PATH | DNS_READ_PATH_TEMPLATE
             )
-        })
+        }),
+        HETZNER_HOST => provider.paths == [HETZNER_SERVERS_PATH],
+        _ => false,
+    }
 }
 
 fn operation_for_request(request: &ProviderRequest) -> Option<Operation> {
     if request.method != HttpMethod::Get {
         return None;
     }
-    match request.path.as_str() {
-        TOKEN_VERIFY_PATH => Some(Operation::CloudflareTokenVerify),
-        ZONES_READ_PATH => Some(Operation::CloudflareZonesRead),
-        path if provider_path_allowed(DNS_READ_PATH_TEMPLATE, path) => {
+    match (request.host.as_str(), request.path.as_str()) {
+        (CLOUDFLARE_HOST, TOKEN_VERIFY_PATH) => Some(Operation::CloudflareTokenVerify),
+        (CLOUDFLARE_HOST, ZONES_READ_PATH) => Some(Operation::CloudflareZonesRead),
+        (CLOUDFLARE_HOST, path) if provider_path_allowed(DNS_READ_PATH_TEMPLATE, path) => {
             Some(Operation::CloudflareDnsRead)
         }
+        (HETZNER_HOST, HETZNER_SERVERS_PATH) => Some(Operation::HetznerServersRead),
         _ => None,
     }
 }
@@ -394,7 +398,7 @@ impl ProviderHttpConfig {
     }
 }
 
-/// HTTP sender pinned to the current read-only Cloudflare slice.
+/// HTTPS sender pinned to the explicitly supported read-only provider slices.
 pub struct CloudflareHttpSender {
     client: reqwest::Client,
     max_response_bytes: usize,
@@ -423,10 +427,10 @@ impl CloudflareHttpSender {
     ) -> Result<ProviderResponse, CustodianError> {
         validate_provider_request(&request)?;
 
-        let url = reqwest::Url::parse(&format!("https://{ALLOWED_HOST}{}", request.path))
+        let url = reqwest::Url::parse(&format!("https://{}{}", request.host, request.path))
             .map_err(|_| CustodianError::Refused)?;
         if url.scheme() != "https"
-            || url.host_str() != Some(ALLOWED_HOST)
+            || url.host_str() != Some(request.host.as_str())
             || url.port().is_some()
             || url.username() != ""
             || url.password().is_some()
@@ -506,7 +510,7 @@ impl AuthenticatedSender for CloudflareHttpSender {
 }
 
 fn validate_provider_request(request: &ProviderRequest) -> Result<(), CustodianError> {
-    if request.host != ALLOWED_HOST
+    if !matches!(request.host.as_str(), CLOUDFLARE_HOST | HETZNER_HOST)
         || request.method != HttpMethod::Get
         || request.body.is_some()
         || request.redirect != RedirectPolicy::Deny
@@ -609,7 +613,7 @@ max_spend_usd = 0
                     "authorization": {"subject": "attacker", "proof": [1, 2, 3]},
                     "handle": "cloudflare-primary",
                     "request": {
-                        "host": ALLOWED_HOST,
+                        "host": CLOUDFLARE_HOST,
                         "method": "GET",
                         "path": "/client/v4/zones",
                         "body": null,
@@ -632,7 +636,7 @@ max_spend_usd = 0
     #[test]
     fn provider_boundary_rejects_non_get_and_authority_paths() {
         let mut request = ProviderRequest {
-            host: ALLOWED_HOST.to_owned(),
+            host: CLOUDFLARE_HOST.to_owned(),
             method: HttpMethod::Post,
             path: "/client/v4/zones".to_owned(),
             body: None,

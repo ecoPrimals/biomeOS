@@ -15,6 +15,7 @@ use biomeos_key_librarian::ipc::{
     IpcConfig, LocalEndpoint, LocalJsonRpcTransport, serve_custodian,
 };
 use biomeos_key_librarian::policy::Policy;
+use biomeos_key_librarian::vps::VpsServerSpec;
 use clap::{Parser, Subcommand};
 use zeroize::Zeroizing;
 
@@ -73,6 +74,22 @@ enum Command {
         #[command(subcommand)]
         operation: CloudflareCommand,
     },
+    Hetzner {
+        #[arg(long)]
+        policy: PathBuf,
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long, default_value_t = default_custodian_endpoint().to_owned())]
+        custodian_endpoint: String,
+        #[arg(long, default_value_t = default_bear_dog_endpoint().to_owned())]
+        bear_dog_endpoint: String,
+        #[arg(long)]
+        principal: String,
+        #[arg(long)]
+        proof_file: PathBuf,
+        #[command(subcommand)]
+        operation: HetznerCommand,
+    },
     Ledger {
         #[command(subcommand)]
         command: LedgerCommand,
@@ -108,8 +125,14 @@ enum CloudflareCommand {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum HetznerCommand {
+    ServersRead { handle: String },
+    ServerPlan { handle: String, spec: PathBuf },
+}
+
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     match Cli::parse().command {
         Command::Policy {
             command: PolicyCommand::Validate { path },
@@ -161,39 +184,117 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             proof_file,
             operation,
         } => {
-            let proof = Zeroizing::new(tokio::fs::read(proof_file).await?);
-            let verified = BearDogAuthenticator::new(local_transport(&bear_dog_endpoint)?)
-                .verify(principal, proof.clone())
-                .await?;
-            let broker = Broker::new(
-                Policy::from_path(&policy)?,
-                Arc::new(BearDogCustody::new(
-                    local_transport(&custodian_endpoint)?,
-                    verified.authorize(proof),
-                )),
-                Arc::new(audit::AuditLedger::open(ledger)?),
-            );
-            match operation {
-                CloudflareCommand::TokenVerify { handle } => {
-                    print_provider_response(&broker.token_verify(&verified, &handle).await?);
-                }
-                CloudflareCommand::ZonesRead { handle } => {
-                    print_provider_response(&broker.zones_read(&verified, &handle).await?);
-                }
-                CloudflareCommand::DnsRead { handle, zone_id } => {
-                    print_provider_response(&broker.dns_read(&verified, &handle, &zone_id).await?);
-                }
-                CloudflareCommand::DnsPlan {
-                    handle,
-                    current,
-                    desired,
-                } => {
-                    let current = read_dns_records(&current).await?;
-                    let desired = read_dns_records(&desired).await?;
-                    let plan = broker.dns_plan(&verified, &handle, &current, &desired)?;
-                    println!("{}", serde_json::to_string_pretty(&plan)?);
-                }
-            }
+            run_cloudflare(
+                policy,
+                ledger,
+                custodian_endpoint,
+                bear_dog_endpoint,
+                principal,
+                proof_file,
+                operation,
+            )
+            .await?;
+        }
+        Command::Hetzner {
+            policy,
+            ledger,
+            custodian_endpoint,
+            bear_dog_endpoint,
+            principal,
+            proof_file,
+            operation,
+        } => {
+            run_hetzner(
+                policy,
+                ledger,
+                custodian_endpoint,
+                bear_dog_endpoint,
+                principal,
+                proof_file,
+                operation,
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_cloudflare(
+    policy: PathBuf,
+    ledger: PathBuf,
+    custodian_endpoint: String,
+    bear_dog_endpoint: String,
+    principal: String,
+    proof_file: PathBuf,
+    operation: CloudflareCommand,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let proof = Zeroizing::new(tokio::fs::read(proof_file).await?);
+    let verified = BearDogAuthenticator::new(local_transport(&bear_dog_endpoint)?)
+        .verify(principal, proof.clone())
+        .await?;
+    let broker = Broker::new(
+        Policy::from_path(&policy)?,
+        Arc::new(BearDogCustody::new(
+            local_transport(&custodian_endpoint)?,
+            verified.authorize(proof),
+        )),
+        Arc::new(audit::AuditLedger::open(ledger)?),
+    );
+    match operation {
+        CloudflareCommand::TokenVerify { handle } => {
+            print_provider_response(&broker.token_verify(&verified, &handle).await?);
+        }
+        CloudflareCommand::ZonesRead { handle } => {
+            print_provider_response(&broker.zones_read(&verified, &handle).await?);
+        }
+        CloudflareCommand::DnsRead { handle, zone_id } => {
+            print_provider_response(&broker.dns_read(&verified, &handle, &zone_id).await?);
+        }
+        CloudflareCommand::DnsPlan {
+            handle,
+            current,
+            desired,
+        } => {
+            let current = read_dns_records(&current).await?;
+            let desired = read_dns_records(&desired).await?;
+            let plan = broker.dns_plan(&verified, &handle, &current, &desired)?;
+            println!("{}", serde_json::to_string_pretty(&plan)?);
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_hetzner(
+    policy: PathBuf,
+    ledger: PathBuf,
+    custodian_endpoint: String,
+    bear_dog_endpoint: String,
+    principal: String,
+    proof_file: PathBuf,
+    operation: HetznerCommand,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let proof = Zeroizing::new(tokio::fs::read(proof_file).await?);
+    let verified = BearDogAuthenticator::new(local_transport(&bear_dog_endpoint)?)
+        .verify(principal, proof.clone())
+        .await?;
+    let broker = Broker::new(
+        Policy::from_path(&policy)?,
+        Arc::new(BearDogCustody::new(
+            local_transport(&custodian_endpoint)?,
+            verified.authorize(proof),
+        )),
+        Arc::new(audit::AuditLedger::open(ledger)?),
+    );
+    match operation {
+        HetznerCommand::ServersRead { handle } => {
+            print_provider_response(&broker.hetzner_servers_read(&verified, &handle).await?);
+        }
+        HetznerCommand::ServerPlan { handle, spec } => {
+            let spec: VpsServerSpec = serde_json::from_slice(&tokio::fs::read(spec).await?)?;
+            let plan = broker.hetzner_server_plan(&verified, &handle, spec)?;
+            println!("{}", serde_json::to_string_pretty(&plan)?);
         }
     }
     Ok(())
@@ -205,7 +306,7 @@ async fn launch_custodian(
     ledger: PathBuf,
     bear_dog_endpoint: String,
     vault_service: String,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let sender = Arc::new(CloudflareHttpSender::new(&ProviderHttpConfig {
         timeout: std::time::Duration::from_secs(30),
         connect_timeout: std::time::Duration::from_secs(10),
@@ -227,7 +328,7 @@ async fn launch_custodian(
 
 async fn read_dns_records(
     path: &std::path::Path,
-) -> Result<Vec<DnsRecord>, Box<dyn std::error::Error>> {
+) -> Result<Vec<DnsRecord>, Box<dyn std::error::Error + Send + Sync>> {
     Ok(serde_json::from_slice(&tokio::fs::read(path).await?)?)
 }
 
@@ -253,7 +354,9 @@ fn print_provider_response(response: &biomeos_key_librarian::custody::ProviderRe
     );
 }
 
-fn local_transport(endpoint: &str) -> Result<LocalJsonRpcTransport, Box<dyn std::error::Error>> {
+fn local_transport(
+    endpoint: &str,
+) -> Result<LocalJsonRpcTransport, Box<dyn std::error::Error + Send + Sync>> {
     LocalJsonRpcTransport::new(IpcConfig {
         endpoint: local_endpoint(endpoint)?,
         connect_timeout: std::time::Duration::from_secs(5),

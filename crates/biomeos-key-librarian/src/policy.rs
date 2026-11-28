@@ -9,6 +9,7 @@ pub const POLICY_MAGIC: &str = "# gaia-capability-policy/v1";
 pub const TOKEN_VERIFY_PATH: &str = "/client/v4/user/tokens/verify";
 pub const ZONES_READ_PATH: &str = "/client/v4/zones";
 pub const DNS_READ_PATH_TEMPLATE: &str = "/client/v4/zones/{zone_id}/dns_records";
+pub const HETZNER_SERVERS_PATH: &str = "/v1/servers";
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -72,6 +73,10 @@ pub enum Operation {
     CloudflareDnsRead,
     #[serde(rename = "cloudflare.dns.plan")]
     CloudflareDnsPlan,
+    #[serde(rename = "hetzner.servers.read")]
+    HetznerServersRead,
+    #[serde(rename = "hetzner.server.plan")]
+    HetznerServerPlan,
 }
 
 impl Operation {
@@ -81,6 +86,8 @@ impl Operation {
             Self::CloudflareZonesRead => "cloudflare.zones.read",
             Self::CloudflareDnsRead => "cloudflare.dns.read",
             Self::CloudflareDnsPlan => "cloudflare.dns.plan",
+            Self::HetznerServersRead => "hetzner.servers.read",
+            Self::HetznerServerPlan => "hetzner.server.plan",
         }
     }
 
@@ -89,8 +96,13 @@ impl Operation {
             Self::CloudflareTokenVerify => Some(TOKEN_VERIFY_PATH),
             Self::CloudflareZonesRead => Some(ZONES_READ_PATH),
             Self::CloudflareDnsRead => Some(DNS_READ_PATH_TEMPLATE),
-            Self::CloudflareDnsPlan => None,
+            Self::HetznerServersRead => Some(HETZNER_SERVERS_PATH),
+            Self::CloudflareDnsPlan | Self::HetznerServerPlan => None,
         }
+    }
+
+    pub const fn allows_budget(self) -> bool {
+        matches!(self, Self::HetznerServersRead | Self::HetznerServerPlan)
     }
 }
 
@@ -128,6 +140,10 @@ pub struct ApprovalPolicy {
 #[serde(deny_unknown_fields)]
 pub struct BudgetPolicy {
     pub max_spend_usd: u64,
+    #[serde(default)]
+    pub allowed_regions: Vec<String>,
+    #[serde(default)]
+    pub allowed_sizes: Vec<String>,
 }
 
 #[derive(Debug, Error)]
@@ -154,7 +170,7 @@ pub enum PolicyError {
     InvalidPath,
     #[error("provider paths and methods do not match enabled operations for handle {0:?}")]
     OperationPathMismatch(String),
-    #[error("only zero-spend policies are supported")]
+    #[error("budget requires a plan-only VPS policy with region and size allowlists")]
     NonZeroBudget,
 }
 
@@ -234,8 +250,37 @@ impl Policy {
             {
                 return Err(PolicyError::OperationPathMismatch(item.handle.clone()));
             }
-            if item.budget.max_spend_usd != 0 {
+            let budgeted = item.budget.max_spend_usd != 0;
+            if budgeted
+                && (item.operations.is_empty()
+                    || item
+                        .operations
+                        .iter()
+                        .any(|operation| !operation.allows_budget())
+                    || item.budget.allowed_regions.is_empty()
+                    || item.budget.allowed_sizes.is_empty())
+            {
                 return Err(PolicyError::NonZeroBudget);
+            }
+            if !budgeted
+                && (!item.budget.allowed_regions.is_empty()
+                    || !item.budget.allowed_sizes.is_empty())
+            {
+                return Err(PolicyError::NonZeroBudget);
+            }
+            let cloudflare = item
+                .operations
+                .iter()
+                .any(|operation| operation.name().starts_with("cloudflare."));
+            let hetzner = item
+                .operations
+                .iter()
+                .any(|operation| operation.name().starts_with("hetzner."));
+            if (cloudflare && item.provider.host != "api.cloudflare.com")
+                || (hetzner && item.provider.host != "api.hetzner.cloud")
+                || (cloudflare && hetzner)
+            {
+                return Err(PolicyError::OperationPathMismatch(item.handle.clone()));
             }
         }
         Ok(())
@@ -353,6 +398,38 @@ max_spend_usd = 0
         );
         assert!(matches!(
             Policy::parse(&wrong),
+            Err(PolicyError::OperationPathMismatch(_))
+        ));
+    }
+
+    #[test]
+    fn budgeted_hetzner_plan_requires_allowlists() {
+        let source = r#"
+# gaia-capability-policy/v1
+schema = "gaia.capability-policy/v1"
+[[handles]]
+handle = "hetzner-canary"
+state = "inner"
+principals = ["gaia"]
+operations = ["hetzner.servers.read", "hetzner.server.plan"]
+[handles.provider]
+host = "api.hetzner.cloud"
+methods = ["GET"]
+paths = ["/v1/servers"]
+[handles.approvals]
+required = false
+[handles.budget]
+max_spend_usd = 20
+allowed_regions = ["fsn1"]
+allowed_sizes = ["cx23"]
+"#;
+        assert!(Policy::parse(source).is_ok());
+        assert!(matches!(
+            Policy::parse(&source.replace("allowed_sizes = [\"cx23\"]", "allowed_sizes = []")),
+            Err(PolicyError::NonZeroBudget)
+        ));
+        assert!(matches!(
+            Policy::parse(&source.replace("api.hetzner.cloud", "api.cloudflare.com")),
             Err(PolicyError::OperationPathMismatch(_))
         ));
     }

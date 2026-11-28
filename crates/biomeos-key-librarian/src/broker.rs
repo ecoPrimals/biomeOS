@@ -9,9 +9,10 @@ use crate::custody::{
 };
 use crate::identity::VerifiedPrincipal;
 use crate::policy::{
-    CapabilityState, HttpMethod, Operation, Policy, TOKEN_VERIFY_PATH, ZONES_READ_PATH,
-    valid_zone_id,
+    CapabilityState, HETZNER_SERVERS_PATH, HttpMethod, Operation, Policy, TOKEN_VERIFY_PATH,
+    ZONES_READ_PATH, valid_zone_id,
 };
+use crate::vps::{VpsServerPlan, VpsServerSpec, plan_hetzner_server};
 
 #[derive(Debug, Error)]
 pub enum BrokerError {
@@ -113,6 +114,53 @@ impl<C: SecretCustody> Broker<C> {
         Ok(plan)
     }
 
+    pub async fn hetzner_servers_read(
+        &self,
+        requester: &VerifiedPrincipal,
+        handle: &str,
+    ) -> Result<ProviderResponse, BrokerError> {
+        self.read(
+            requester,
+            handle,
+            Operation::HetznerServersRead,
+            HETZNER_SERVERS_PATH.to_owned(),
+        )
+        .await
+    }
+
+    pub fn hetzner_server_plan(
+        &self,
+        requester: &VerifiedPrincipal,
+        handle: &str,
+        spec: VpsServerSpec,
+    ) -> Result<VpsServerPlan, BrokerError> {
+        if self
+            .authorize(
+                requester,
+                handle,
+                Operation::HetznerServerPlan,
+                CapabilityState::Inner,
+            )
+            .is_err()
+        {
+            return self.refuse(requester, handle, Operation::HetznerServerPlan);
+        }
+        let Some(item) = self.policy.handle(handle) else {
+            return self.refuse(requester, handle, Operation::HetznerServerPlan);
+        };
+        let Ok(plan) = plan_hetzner_server(spec, &item.budget) else {
+            return self.refuse(requester, handle, Operation::HetznerServerPlan);
+        };
+        self.audit.append(
+            requester.as_str(),
+            handle,
+            Operation::HetznerServerPlan.name(),
+            Decision::Allow,
+            None,
+        )?;
+        Ok(plan)
+    }
+
     async fn read(
         &self,
         requester: &VerifiedPrincipal,
@@ -192,7 +240,7 @@ impl<C: SecretCustody> Broker<C> {
                 .any(|principal| principal == requester.as_str())
             || !item.operations.contains(&operation)
             || item.approvals.required
-            || item.budget.max_spend_usd != 0
+            || (item.budget.max_spend_usd != 0 && !operation.allows_budget())
         {
             return Err(BrokerError::Refused);
         }
