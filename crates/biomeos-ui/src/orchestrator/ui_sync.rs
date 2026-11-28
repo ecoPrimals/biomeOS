@@ -48,13 +48,12 @@ impl UISync {
             {
                 Ok(_) => {
                     info!("✅ UI updated via visualization provider");
-                    Ok(())
                 }
                 Err(e) => {
                     warn!("⚠️ UI update failed: {} — continuing", e);
-                    Ok(())
                 }
             }
+            Ok(())
         } else {
             warn!("⚠️ No visualization provider available, UI not updated");
             Err(anyhow::anyhow!("No visualization provider available"))
@@ -79,13 +78,12 @@ impl UISync {
             {
                 Ok(_) => {
                     info!("✅ UI updated after unassignment");
-                    Ok(())
                 }
                 Err(e) => {
                     warn!("⚠️ Failed to update UI: {}", e);
-                    Ok(())
                 }
             }
+            Ok(())
         } else {
             Ok(())
         }
