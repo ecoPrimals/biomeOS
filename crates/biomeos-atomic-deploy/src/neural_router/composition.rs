@@ -220,14 +220,8 @@ impl CompositionPatternRegistry {
 
         registry.register(CompositionPattern {
             name: Arc::from("rootpulse_diff"),
-            methods: vec![
-                Arc::from("spine.get"),
-                Arc::from("dag.merkle.root"),
-            ],
-            primals: vec![
-                Arc::from(LOAMSPINE),
-                Arc::from(RHIZOCRYPT),
-            ],
+            methods: vec![Arc::from("spine.get"), Arc::from("dag.merkle.root")],
+            primals: vec![Arc::from(LOAMSPINE), Arc::from(RHIZOCRYPT)],
             tier: CompositionTier::Nest,
             graph_file: Some("graphs/rootpulse_diff.toml".to_owned()),
         });

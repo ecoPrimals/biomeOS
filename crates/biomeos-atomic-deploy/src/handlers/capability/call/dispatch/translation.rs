@@ -121,7 +121,10 @@ impl CapabilityHandler {
             info!(
                 "⚡ Shadow fix: preferred '{}' absent from discovery for '{}', \
                  using translation socket: {} (ribocipher={})",
-                provider_from_trans, ctx.capability, trans_endpoint.display_string(), trans.ribocipher
+                provider_from_trans,
+                ctx.capability,
+                trans_endpoint.display_string(),
+                trans.ribocipher
             );
             (trans_endpoint, provider_from_trans.clone())
         } else {
@@ -137,7 +140,10 @@ impl CapabilityHandler {
 
         info!(
             "📡 Dispatch: {} → {} (ribocipher={}, endpoint={})",
-            semantic_name, forward_method, trans.ribocipher, endpoint.display_string()
+            semantic_name,
+            forward_method,
+            trans.ribocipher,
+            endpoint.display_string()
         );
 
         let result = if trans.ribocipher {

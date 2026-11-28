@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2025-2026 ecoPrimals Project
 
+#![allow(
+    clippy::unused_async_trait_impl,
+    reason = "test doubles implement async trait contracts with immediate results"
+)]
+
 use super::super::coordinator::NucleusClient;
 use crate::Endpoint;
 use crate::EndpointType;

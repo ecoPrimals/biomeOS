@@ -97,8 +97,9 @@ mod tests {
     #[test]
     fn runtime_serde_roundtrip() {
         let rt = BiomeOSRuntime::default();
-        let json = serde_json::to_string(&rt).expect("serialize");
-        let parsed: BiomeOSRuntime = serde_json::from_str(&json).expect("deserialize");
+        let json = serde_json::to_string(&rt).unwrap_or_else(|error| panic!("{error}"));
+        let parsed: BiomeOSRuntime =
+            serde_json::from_str(&json).unwrap_or_else(|error| panic!("{error}"));
         assert_eq!(parsed.version, rt.version);
         assert_eq!(parsed.ai_first_enabled, rt.ai_first_enabled);
         assert_eq!(parsed.sovereignty_enabled, rt.sovereignty_enabled);
@@ -115,8 +116,9 @@ mod tests {
             UIMode::Headless,
         ];
         for mode in variants {
-            let json = serde_json::to_string(&mode).expect("serialize");
-            let parsed: UIMode = serde_json::from_str(&json).expect("deserialize");
+            let json = serde_json::to_string(&mode).unwrap_or_else(|error| panic!("{error}"));
+            let parsed: UIMode =
+                serde_json::from_str(&json).unwrap_or_else(|error| panic!("{error}"));
             assert_eq!(
                 std::mem::discriminant(&mode),
                 std::mem::discriminant(&parsed)

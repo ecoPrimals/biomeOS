@@ -27,7 +27,7 @@ pub(crate) fn compute_primal_statistics(
             biomeos_types::Health::Unhealthy { .. } => unhealthy += 1,
             _ => unknown += 1,
         }
-        *by_type.entry(primal.primal_type.name.clone()).or_insert(0) += 1;
+        *by_type.entry(primal.primal_type.name).or_insert(0) += 1;
     }
 
     PrimalStatistics {

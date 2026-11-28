@@ -107,8 +107,8 @@ mod multi_family_tests {
             let family_id = FamilyId::new(family_id_str);
             let seed = create_test_seed(seed_bytes);
 
-            let creds = FamilyCredentials::new(family_id.clone(), seed)
-                .expect("Should create valid credentials");
+            let creds =
+                FamilyCredentials::new(family_id, seed).expect("Should create valid credentials");
 
             // Verify credentials are valid
             assert_eq!(creds.family_id().to_string(), family_id_str);

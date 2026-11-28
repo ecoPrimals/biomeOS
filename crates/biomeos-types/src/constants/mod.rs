@@ -397,19 +397,19 @@ pub mod security {
     pub const DEFAULT_TOKEN_EXPIRY: Duration = Duration::from_secs(3600); // 1 hour
 
     /// Default key rotation interval
-    pub const DEFAULT_KEY_ROTATION_INTERVAL: Duration = Duration::from_secs(86_400); // 24 hours
+    pub const DEFAULT_KEY_ROTATION_INTERVAL: Duration = Duration::from_hours(24);
 
     /// Default lockout duration
-    pub const DEFAULT_LOCKOUT_DURATION: Duration = Duration::from_secs(1800); // 30 minutes
+    pub const DEFAULT_LOCKOUT_DURATION: Duration = Duration::from_mins(30);
 
     /// Default key cache TTL
     pub const DEFAULT_KEY_CACHE_TTL: Duration = Duration::from_secs(300); // 5 minutes
 
     /// Default audit retention period
-    pub const DEFAULT_AUDIT_RETENTION: Duration = Duration::from_secs(2_592_000); // 30 days
+    pub const DEFAULT_AUDIT_RETENTION: Duration = Duration::from_hours(720);
 
     /// Default compliance check interval
-    pub const DEFAULT_COMPLIANCE_CHECK_INTERVAL: Duration = Duration::from_secs(86_400); // 24 hours
+    pub const DEFAULT_COMPLIANCE_CHECK_INTERVAL: Duration = Duration::from_hours(24);
 
     /// Default threat scan interval
     pub const DEFAULT_THREAT_SCAN_INTERVAL: Duration = Duration::from_secs(3600);

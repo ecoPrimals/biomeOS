@@ -162,7 +162,10 @@ fn select_protocol(client_supported: &[NegotiatedProtocol]) -> NegotiatedProtoco
 /// Used by Neural API when connecting to other primals that support G65.
 #[cfg_attr(
     not(test),
-    allow(dead_code, reason = "client-side G65 outbound negotiation; wired when primals advertise protocol support")
+    allow(
+        dead_code,
+        reason = "client-side G65 outbound negotiation; wired when primals advertise protocol support"
+    )
 )]
 pub async fn negotiate_client<S>(
     stream: &mut S,

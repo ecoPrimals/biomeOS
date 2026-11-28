@@ -74,7 +74,7 @@ impl Default for MetricsConfig {
             format: MetricsFormat::Prometheus,
             endpoint: None,
             interval: Duration::from_secs(60),
-            retention: Duration::from_secs(24 * 60 * 60), // 24 hours
+            retention: Duration::from_hours(24),
             labels: HashMap::new(),
             custom: Vec::new(),
         }

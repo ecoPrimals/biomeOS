@@ -85,13 +85,14 @@ fn socket_directories_non_empty_and_biomeos_or_legacy_tmp() {
         "expected at least one socket directory: {dirs:?}"
     );
     assert!(
-        dirs.iter().any(|p| p == std::path::Path::new("/tmp"))
+        dirs.iter()
+            .any(|p| p.starts_with(std::path::Path::new("/tmp")))
             || dirs.iter().any(|p| {
                 p.file_name()
                     .and_then(|n| n.to_str())
-                    .is_some_and(|n| n == "biomeos")
+                    .is_some_and(|n| matches!(n, "biomeos" | "membrane"))
             }),
-        "expected /tmp fallback or a biomeos runtime dir, got {dirs:?}"
+        "expected a temporary or managed runtime dir, got {dirs:?}"
     );
 }
 

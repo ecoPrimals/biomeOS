@@ -57,16 +57,15 @@ impl Persistence {
             {
                 Ok(_) => {
                     info!("✅ Persisted via storage provider");
-                    Ok(())
                 }
                 Err(e) => {
                     warn!(
                         "⚠️ Storage provider failed: {} — continuing without persistence",
                         e
                     );
-                    Ok(())
                 }
             }
+            Ok(())
         } else {
             warn!("⚠️ No storage provider available, assignment not persisted");
             Err(anyhow::anyhow!("No storage provider available"))

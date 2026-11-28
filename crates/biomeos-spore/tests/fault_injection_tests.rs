@@ -289,9 +289,7 @@ async fn test_empty_primals_directory() {
     match result {
         Ok(_) => {
             let spore_primals = mount_point.join("biomeOS/primals");
-            let primal_count = std::fs::read_dir(&spore_primals)
-                .map(Iterator::count)
-                .unwrap_or(0);
+            let primal_count = std::fs::read_dir(&spore_primals).map_or(0, Iterator::count);
             println!("✅ Spore created with {primal_count} primals (may use fallback discovery)");
         }
         Err(e) => {

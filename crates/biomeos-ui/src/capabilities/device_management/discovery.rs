@@ -395,17 +395,15 @@ pub async fn query_primal_identity(socket_path: &str) -> String {
                 return name.to_string();
             }
             warn!("Invalid identity response from {}", socket_path);
-            "unknown".to_string()
         }
         Ok(Err(e)) => {
             warn!("Failed to read identity response: {}", e);
-            "unknown".to_string()
         }
         Err(_) => {
             warn!("Identity query timeout for {}", socket_path);
-            "unknown".to_string()
         }
     }
+    "unknown".to_string()
 }
 
 /// Probe a primal for health metrics

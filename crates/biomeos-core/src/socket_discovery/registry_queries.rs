@@ -54,22 +54,20 @@ impl SocketDiscovery {
             .await
         {
             Ok(result) => {
-                let endpoint =
-                    if let Some(socket_path) = result.get("socket_path").and_then(|s| s.as_str()) {
-                        TransportEndpoint::UnixSocket {
-                            path: PathBuf::from(socket_path),
-                        }
-                    } else if let Some(tcp) = result.get("tcp_endpoint").and_then(|s| s.as_str()) {
-                        TransportEndpoint::parse(tcp)?
-                    } else if let Some(abstract_name) =
-                        result.get("abstract_socket").and_then(|s| s.as_str())
-                    {
-                        TransportEndpoint::AbstractSocket {
-                            name: Arc::from(abstract_name),
-                        }
-                    } else {
-                        return None;
-                    };
+                let endpoint = if let Some(socket_path) =
+                    result.get("socket_path").and_then(|s| s.as_str())
+                {
+                    TransportEndpoint::UnixSocket {
+                        path: PathBuf::from(socket_path),
+                    }
+                } else if let Some(tcp) = result.get("tcp_endpoint").and_then(|s| s.as_str()) {
+                    TransportEndpoint::parse(tcp)?
+                } else {
+                    let abstract_name = result.get("abstract_socket").and_then(|s| s.as_str())?;
+                    TransportEndpoint::AbstractSocket {
+                        name: Arc::from(abstract_name),
+                    }
+                };
 
                 let capabilities = result
                     .get("capabilities")
@@ -120,10 +118,9 @@ impl SocketDiscovery {
                             path: PathBuf::from(ep),
                         })
                     })?
-                } else if let Some(tcp) = result.get("tcp_endpoint").and_then(|s| s.as_str()) {
-                    TransportEndpoint::parse(tcp)?
                 } else {
-                    return None;
+                    let tcp = result.get("tcp_endpoint").and_then(|s| s.as_str())?;
+                    TransportEndpoint::parse(tcp)?
                 };
 
                 let primal_name: Option<Arc<str>> = result

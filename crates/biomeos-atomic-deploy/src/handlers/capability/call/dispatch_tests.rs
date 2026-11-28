@@ -396,11 +396,8 @@ async fn dispatch_translation_socket_fallback_routing_trace() {
         let dir = TempDir::new().expect("tempdir");
         let sweetgrass_sock = dir.path().join("sweetgrass-trace.sock");
 
-        let _sweetgrass_server = MockJsonRpcServer::spawn_echo_success(
-            &sweetgrass_sock,
-            json!({ "ok": true }),
-        )
-        .await;
+        let _sweetgrass_server =
+            MockJsonRpcServer::spawn_echo_success(&sweetgrass_sock, json!({ "ok": true })).await;
 
         let handler = make_handler();
 

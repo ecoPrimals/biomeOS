@@ -85,8 +85,7 @@ pub async fn readiness(State(state): State<Arc<AppState>>) -> Json<HealthRespons
             .discovery()
             .discover_all()
             .await
-            .map(|primals| !primals.is_empty())
-            .unwrap_or(false)
+            .is_ok_and(|primals| !primals.is_empty())
     };
 
     Json(HealthResponse {

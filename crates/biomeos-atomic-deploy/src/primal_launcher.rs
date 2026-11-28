@@ -229,7 +229,7 @@ mod tests {
         // Create binary directory
         std::fs::create_dir(&binary_dir).unwrap();
 
-        let launcher = PrimalLauncher::new(binary_dir.clone(), runtime_dir.clone());
+        let launcher = PrimalLauncher::new(binary_dir, runtime_dir.clone());
         assert!(launcher.is_ok());
 
         // Verify runtime dir was created
@@ -266,7 +266,7 @@ mod tests {
         let test_binary = primals_dir.join("test-primal");
         std::fs::write(&test_binary, "#!/bin/bash\necho test").unwrap();
 
-        let launcher = PrimalLauncher::new(binary_dir.clone(), runtime_dir).unwrap();
+        let launcher = PrimalLauncher::new(binary_dir, runtime_dir).unwrap();
         let found = launcher.find_binary("test-primal").unwrap();
         assert_eq!(found, test_binary);
 

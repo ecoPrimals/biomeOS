@@ -149,6 +149,7 @@ impl DiscoveryLayer {
     /// - Discovery provider socket cannot be discovered (service not running or socket not found)
     #[expect(
         clippy::unused_async,
+        clippy::unused_async_trait_impl,
         reason = "public API contract — callers already .await"
     )]
     pub async fn new() -> Result<Self> {
@@ -428,7 +429,7 @@ mod tests {
     fn test_capability_taxonomy_to_string_for_songbird() {
         let cap = CapabilityTaxonomy::Discovery;
         let s = cap.to_string();
-        assert!(!s.is_empty());
+        assert_ne!(s, "");
     }
 
     #[tokio::test]

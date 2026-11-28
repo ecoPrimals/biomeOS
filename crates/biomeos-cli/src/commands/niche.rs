@@ -108,7 +108,7 @@ pub async fn handle_niche_list_at(templates_dir: impl AsRef<Path>) -> anyhow::Re
                     let (name, category) = parse_niche_yaml_info(&content);
                     let icon = category_to_icon(&category);
 
-                    println!("  {} {} ({})", icon, &name, id);
+                    println!("  {} {} ({})", icon, name, id);
                 }
             }
         }

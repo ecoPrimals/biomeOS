@@ -396,7 +396,10 @@ async fn test_handle_request_composition_orchestrate_route() {
     assert_eq!(result["id"], 80);
     let inner = &result["result"];
     assert_eq!(inner["target"], "tower");
-    assert!(inner["steps"].is_array(), "orchestrate should return steps array");
+    assert!(
+        inner["steps"].is_array(),
+        "orchestrate should return steps array"
+    );
 }
 
 #[tokio::test]
@@ -489,7 +492,10 @@ async fn test_orchestrate_lifecycle_includes_gossip_and_verify_on_success() {
     let req = r#"{"jsonrpc":"2.0","method":"composition.orchestrate","params":{"composition":"tower"},"id":84}"#;
     let result = server.handle_request_json(req).await;
     let inner = &result["result"];
-    assert_eq!(inner["completed"], true, "tower should be skipped (already healthy)");
+    assert_eq!(
+        inner["completed"], true,
+        "tower should be skipped (already healthy)"
+    );
     assert!(
         inner.get("gossip").is_some(),
         "orchestrate success must include gossip lifecycle step"
@@ -514,7 +520,9 @@ async fn test_orchestrate_lifecycle_includes_gossip_and_verify_on_success() {
     );
     let deploy_result_status = inner["deploy_result"]["status"].as_str().unwrap_or("");
     assert!(
-        deploy_result_status == "skipped" || deploy_result_status == "emitted" || deploy_result_status == "unavailable",
+        deploy_result_status == "skipped"
+            || deploy_result_status == "emitted"
+            || deploy_result_status == "unavailable",
         "deploy_result should be skipped/emitted/unavailable, got: {deploy_result_status}"
     );
 }

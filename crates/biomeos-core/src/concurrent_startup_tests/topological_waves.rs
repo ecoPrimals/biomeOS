@@ -249,7 +249,7 @@ fn test_wide_fanout_dependency() {
     for i in 0..5 {
         let leaf = pid(&format!("leaf-{i}"));
         provides.insert(leaf.clone(), HashSet::new());
-        requires.insert(leaf.clone(), HashSet::from(["security".into()]));
+        requires.insert(leaf, HashSet::from(["security".into()]));
     }
 
     let graph = DependencyGraph {

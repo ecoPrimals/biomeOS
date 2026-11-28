@@ -95,7 +95,14 @@ fn test_nucleus_mode_primals() {
     );
     assert_eq!(
         NucleusMode::Core.primals(),
-        vec!["beardog", "songbird", "swarmvine", "nestgate", "toadstool", "squirrel"],
+        vec![
+            "beardog",
+            "songbird",
+            "swarmvine",
+            "nestgate",
+            "toadstool",
+            "squirrel"
+        ],
         "Core mode primals (legacy 5-primal compat)"
     );
     assert_eq!(

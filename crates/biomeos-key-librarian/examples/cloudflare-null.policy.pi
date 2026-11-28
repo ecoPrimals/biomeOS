@@ -1,0 +1,28 @@
+# gaia-capability-policy/v1
+schema = "gaia.capability-policy/v1"
+
+[[handles]]
+handle = "cloudflare-primary"
+state = "null"
+principals = []
+operations = [
+  "cloudflare.token.verify",
+  "cloudflare.zones.read",
+  "cloudflare.dns.read",
+  "cloudflare.dns.plan",
+]
+
+[handles.provider]
+host = "api.cloudflare.com"
+methods = ["GET"]
+paths = [
+  "/client/v4/user/tokens/verify",
+  "/client/v4/zones",
+  "/client/v4/zones/{zone_id}/dns_records",
+]
+
+[handles.approvals]
+required = false
+
+[handles.budget]
+max_spend_usd = 0
