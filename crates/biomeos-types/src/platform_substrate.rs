@@ -79,6 +79,10 @@ impl PlatformAccess {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test setup failures must abort the test"
+)]
 mod tests {
     use super::*;
 

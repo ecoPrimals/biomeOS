@@ -33,6 +33,12 @@ use_self = "allow"                 # Type::Method vs Self::Method is a style pre
 unnecessary_wraps = "allow"        # Some Result wraps needed for trait conformance
 items_after_statements = "allow"   # Const/type items near their usage is intentional
 unused_async = "allow"             # Async trait methods may not await yet
+# Rust 1.100 split these migration/style checks out of existing lint groups.
+# Keep the established workspace baseline stable while new code remains strict.
+unused_async_trait_impl = "allow"  # Trait-generated async signatures cannot be changed locally
+assert_is_empty = "allow"          # Existing tests use assert!(collection.is_empty())
+duration_suboptimal_units = "allow" # Existing config tests mirror serialized second values
+manual_assert_eq = "allow"         # Existing tests intentionally assert richer predicates
 
 [workspace]
 resolver = "2"
