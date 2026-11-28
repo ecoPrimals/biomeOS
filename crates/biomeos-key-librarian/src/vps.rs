@@ -5,25 +5,50 @@ use thiserror::Error;
 
 use crate::policy::BudgetPolicy;
 
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum VpsProvider {
+    Hetzner,
+    DigitalOcean,
+    Vultr,
+    Ovh,
+}
+
+impl VpsProvider {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Hetzner => "hetzner",
+            Self::DigitalOcean => "digitalocean",
+            Self::Vultr => "vultr",
+            Self::Ovh => "ovh",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct VpsServerSpec {
-    pub name: String,
+pub struct VpsDeploymentSpec {
+    /// Immutable provider identifier for a node that already exists.
+    pub node_id: String,
     pub region: String,
     pub server_type: String,
-    pub image: String,
     pub estimated_monthly_usd: u64,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct VpsServerPlan {
+pub struct VpsDeploymentPlan {
     pub provider: String,
-    pub spec: VpsServerSpec,
+    pub spec: VpsDeploymentSpec,
     pub monthly_budget_usd: u64,
     pub apply_supported: bool,
     pub owner_approval_required: bool,
 }
+
+/// Backward-compatible name for callers of the original Hetzner-only API.
+pub type VpsServerSpec = VpsDeploymentSpec;
+/// Backward-compatible name for callers of the original Hetzner-only API.
+pub type VpsServerPlan = VpsDeploymentPlan;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum VpsPlanError {
@@ -37,14 +62,14 @@ pub enum VpsPlanError {
     BudgetRefused,
 }
 
-pub fn plan_hetzner_server(
-    spec: VpsServerSpec,
+pub fn plan_existing_node(
+    provider: VpsProvider,
+    spec: VpsDeploymentSpec,
     budget: &BudgetPolicy,
-) -> Result<VpsServerPlan, VpsPlanError> {
-    if !safe_name(&spec.name)
+) -> Result<VpsDeploymentPlan, VpsPlanError> {
+    if !safe_node_id(&spec.node_id)
         || !safe_name(&spec.region)
         || !safe_name(&spec.server_type)
-        || !safe_image(&spec.image)
         || spec.estimated_monthly_usd == 0
     {
         return Err(VpsPlanError::InvalidSpec);
@@ -66,13 +91,28 @@ pub fn plan_hetzner_server(
     if spec.estimated_monthly_usd > budget.max_spend_usd {
         return Err(VpsPlanError::BudgetRefused);
     }
-    Ok(VpsServerPlan {
-        provider: "hetzner".to_owned(),
+    Ok(VpsDeploymentPlan {
+        provider: provider.name().to_owned(),
         spec,
         monthly_budget_usd: budget.max_spend_usd,
         apply_supported: false,
         owner_approval_required: true,
     })
+}
+
+pub fn plan_hetzner_server(
+    spec: VpsServerSpec,
+    budget: &BudgetPolicy,
+) -> Result<VpsServerPlan, VpsPlanError> {
+    plan_existing_node(VpsProvider::Hetzner, spec, budget)
+}
+
+fn safe_node_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
 }
 
 fn safe_name(value: &str) -> bool {
@@ -81,14 +121,6 @@ fn safe_name(value: &str) -> bool {
         && value
             .chars()
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
-}
-
-fn safe_image(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 63
-        && value.chars().all(|character| {
-            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
-        })
 }
 
 #[cfg(test)]
@@ -105,10 +137,9 @@ mod tests {
 
     fn spec() -> VpsServerSpec {
         VpsServerSpec {
-            name: "gaia-canary".to_owned(),
+            node_id: "existing-node-123".to_owned(),
             region: "fsn1".to_owned(),
             server_type: "cx23".to_owned(),
-            image: "ubuntu-24.04".to_owned(),
             estimated_monthly_usd: 5,
         }
     }
@@ -119,6 +150,7 @@ mod tests {
         assert_eq!(plan.monthly_budget_usd, 20);
         assert!(!plan.apply_supported);
         assert!(plan.owner_approval_required);
+        assert_eq!(plan.spec.node_id, "existing-node-123");
     }
 
     #[test]
