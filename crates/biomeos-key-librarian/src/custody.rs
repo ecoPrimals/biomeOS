@@ -178,6 +178,111 @@ pub struct MemoryCustody<S> {
     sender: Arc<S>,
 }
 
+/// Persistent OS-bound custody used by the separate custodian process.
+///
+/// The platform keyring binds storage to the operating-system identity under
+/// which the custodian runs. The broker receives only opaque handles.
+pub struct KeyringCustody<S> {
+    service: String,
+    sender: Arc<S>,
+}
+
+impl<S> KeyringCustody<S> {
+    pub fn new(service: impl Into<String>, sender: Arc<S>) -> Self {
+        Self {
+            service: service.into(),
+            sender,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct StoredSecret<'a> {
+    secret: &'a str,
+    provider: &'a ProviderPolicy,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredSecretOwned {
+    secret: String,
+    provider: ProviderPolicy,
+}
+
+impl<S: AuthenticatedSender + 'static> SecretCustody for KeyringCustody<S> {
+    fn import(&self, request: ImportRequest) -> CustodyFuture<'_, ()> {
+        let service = self.service.clone();
+        Box::pin(async move {
+            let serialized = Zeroizing::new(
+                serde_json::to_string(&StoredSecret {
+                    secret: request.secret.as_str(),
+                    provider: &request.provider,
+                })
+                .map_err(|_| CustodyError::Protocol("secret encoding failed".to_owned()))?,
+            );
+            tokio::task::spawn_blocking(move || {
+                let entry = keyring::Entry::new(&service, &request.handle)
+                    .map_err(|_| CustodyError::Unavailable)?;
+                entry
+                    .set_password(serialized.as_str())
+                    .map_err(|_| CustodyError::Unavailable)
+            })
+            .await
+            .map_err(|_| CustodyError::Unavailable)??;
+            Ok(())
+        })
+    }
+
+    fn send(
+        &self,
+        handle: String,
+        request: ProviderRequest,
+    ) -> CustodyFuture<'_, ProviderResponse> {
+        let service = self.service.clone();
+        Box::pin(async move {
+            let stored = tokio::task::spawn_blocking(move || {
+                let entry = keyring::Entry::new(&service, &handle)
+                    .map_err(|_| CustodyError::Unavailable)?;
+                entry
+                    .get_password()
+                    .map(Zeroizing::new)
+                    .map_err(|_| CustodyError::UnknownHandle)
+            })
+            .await
+            .map_err(|_| CustodyError::Unavailable)??;
+            let decoded: StoredSecretOwned = serde_json::from_str(stored.as_str())
+                .map_err(|_| CustodyError::Protocol("secret record is invalid".to_owned()))?;
+            let secret = Zeroizing::new(decoded.secret);
+            let authorization = Zeroizing::new(format!("Bearer {}", secret.as_str()));
+            validate_provider_boundary(&decoded.provider, &request)?;
+            self.sender.send(request, authorization).await
+        })
+    }
+}
+
+fn validate_provider_boundary(
+    provider: &ProviderPolicy,
+    request: &ProviderRequest,
+) -> Result<(), CustodyError> {
+    if request.redirect != RedirectPolicy::Deny {
+        return Err(CustodyError::Refused("redirects must be denied"));
+    }
+    if request.host != provider.host {
+        return Err(CustodyError::Refused("host"));
+    }
+    if !provider.methods.contains(&request.method) {
+        return Err(CustodyError::Refused("method"));
+    }
+    if !provider
+        .paths
+        .iter()
+        .any(|path| provider_path_allowed(path, &request.path))
+    {
+        return Err(CustodyError::Refused("path"));
+    }
+    Ok(())
+}
+
 impl<S> MemoryCustody<S> {
     pub fn new(sender: Arc<S>) -> Self {
         Self {
@@ -208,9 +313,6 @@ impl<S: AuthenticatedSender + 'static> SecretCustody for MemoryCustody<S> {
         request: ProviderRequest,
     ) -> CustodyFuture<'_, ProviderResponse> {
         Box::pin(async move {
-            if request.redirect != RedirectPolicy::Deny {
-                return Err(CustodyError::Refused("redirects must be denied"));
-            }
             let (authorization, provider) = {
                 let secrets = self.secrets.lock().map_err(|_| CustodyError::Unavailable)?;
                 let secret = secrets.get(&handle).ok_or(CustodyError::UnknownHandle)?;
@@ -219,19 +321,7 @@ impl<S: AuthenticatedSender + 'static> SecretCustody for MemoryCustody<S> {
                     secret.provider.clone(),
                 )
             };
-            if request.host != provider.host {
-                return Err(CustodyError::Refused("host"));
-            }
-            if !provider.methods.contains(&request.method) {
-                return Err(CustodyError::Refused("method"));
-            }
-            if !provider
-                .paths
-                .iter()
-                .any(|path| provider_path_allowed(path, &request.path))
-            {
-                return Err(CustodyError::Refused("path"));
-            }
+            validate_provider_boundary(&provider, &request)?;
             self.sender.send(request, authorization).await
         })
     }
@@ -364,6 +454,42 @@ mod tests {
                     .is_err()
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_keyring_round_trip_uses_opaque_handle() {
+        let service = format!(
+            "eco.primals.gaia.librarian.test.{}.{}",
+            std::process::id(),
+            rand::random::<u64>()
+        );
+        let handle = "dummy-cloudflare";
+        let custody = KeyringCustody::new(service.clone(), Arc::new(Sender));
+        custody
+            .import(ImportRequest {
+                handle: handle.to_owned(),
+                secret: Zeroizing::new("secret".to_owned()),
+                provider: ProviderPolicy {
+                    host: "api.cloudflare.com".to_owned(),
+                    methods: vec![HttpMethod::Get],
+                    paths: vec!["/ok".to_owned()],
+                },
+            })
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        let response = custody
+            .send(
+                handle.to_owned(),
+                request("api.cloudflare.com", HttpMethod::Get, "/ok"),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(response.status, 200);
+        let entry = keyring::Entry::new(&service, handle).unwrap_or_else(|error| panic!("{error}"));
+        entry
+            .delete_credential()
+            .unwrap_or_else(|error| panic!("{error}"));
     }
 
     #[test]

@@ -7,6 +7,7 @@ use crate::cloudflare::{DnsPlan, DnsRecord, plan_dns};
 use crate::custody::{
     CustodyError, ProviderRequest, ProviderResponse, RedirectPolicy, SecretCustody,
 };
+use crate::identity::VerifiedPrincipal;
 use crate::policy::{
     CapabilityState, HttpMethod, Operation, Policy, TOKEN_VERIFY_PATH, ZONES_READ_PATH,
     valid_zone_id,
@@ -39,7 +40,7 @@ impl<C: SecretCustody> Broker<C> {
 
     pub async fn token_verify(
         &self,
-        requester: &str,
+        requester: &VerifiedPrincipal,
         handle: &str,
     ) -> Result<ProviderResponse, BrokerError> {
         self.read(
@@ -53,7 +54,7 @@ impl<C: SecretCustody> Broker<C> {
 
     pub async fn zones_read(
         &self,
-        requester: &str,
+        requester: &VerifiedPrincipal,
         handle: &str,
     ) -> Result<ProviderResponse, BrokerError> {
         self.read(
@@ -67,7 +68,7 @@ impl<C: SecretCustody> Broker<C> {
 
     pub async fn dns_read(
         &self,
-        requester: &str,
+        requester: &VerifiedPrincipal,
         handle: &str,
         zone_id: &str,
     ) -> Result<ProviderResponse, BrokerError> {
@@ -85,7 +86,7 @@ impl<C: SecretCustody> Broker<C> {
 
     pub fn dns_plan(
         &self,
-        requester: &str,
+        requester: &VerifiedPrincipal,
         handle: &str,
         current: &[DnsRecord],
         desired: &[DnsRecord],
@@ -103,7 +104,7 @@ impl<C: SecretCustody> Broker<C> {
         }
         let plan = plan_dns(current, desired);
         self.audit.append(
-            requester,
+            requester.as_str(),
             handle,
             Operation::CloudflareDnsPlan.name(),
             Decision::Allow,
@@ -114,7 +115,7 @@ impl<C: SecretCustody> Broker<C> {
 
     async fn read(
         &self,
-        requester: &str,
+        requester: &VerifiedPrincipal,
         handle: &str,
         operation: Operation,
         path: String,
@@ -122,8 +123,13 @@ impl<C: SecretCustody> Broker<C> {
         let provider = match self.authorize(requester, handle, operation, CapabilityState::Outer) {
             Ok(provider) => provider,
             Err(error) => {
-                self.audit
-                    .append(requester, handle, operation.name(), Decision::Refuse, None)?;
+                self.audit.append(
+                    requester.as_str(),
+                    handle,
+                    operation.name(),
+                    Decision::Refuse,
+                    None,
+                )?;
                 return Err(error);
             }
         };
@@ -143,7 +149,7 @@ impl<C: SecretCustody> Broker<C> {
         match response {
             Ok(response) => {
                 self.audit.append(
-                    requester,
+                    requester.as_str(),
                     handle,
                     operation.name(),
                     Decision::Allow,
@@ -152,8 +158,13 @@ impl<C: SecretCustody> Broker<C> {
                 Ok(response)
             }
             Err(error) => {
-                self.audit
-                    .append(requester, handle, operation.name(), Decision::Refuse, None)?;
+                self.audit.append(
+                    requester.as_str(),
+                    handle,
+                    operation.name(),
+                    Decision::Refuse,
+                    None,
+                )?;
                 Err(error.into())
             }
         }
@@ -161,7 +172,7 @@ impl<C: SecretCustody> Broker<C> {
 
     fn authorize(
         &self,
-        requester: &str,
+        requester: &VerifiedPrincipal,
         handle: &str,
         operation: Operation,
         minimum_state: CapabilityState,
@@ -178,7 +189,7 @@ impl<C: SecretCustody> Broker<C> {
             || !item
                 .principals
                 .iter()
-                .any(|principal| principal == requester)
+                .any(|principal| principal == requester.as_str())
             || !item.operations.contains(&operation)
             || item.approvals.required
             || item.budget.max_spend_usd != 0
@@ -190,12 +201,17 @@ impl<C: SecretCustody> Broker<C> {
 
     fn refuse<T>(
         &self,
-        requester: &str,
+        requester: &VerifiedPrincipal,
         handle: &str,
         operation: Operation,
     ) -> Result<T, BrokerError> {
-        self.audit
-            .append(requester, handle, operation.name(), Decision::Refuse, None)?;
+        self.audit.append(
+            requester.as_str(),
+            handle,
+            operation.name(),
+            Decision::Refuse,
+            None,
+        )?;
         Err(BrokerError::Refused)
     }
 }
@@ -247,6 +263,7 @@ mod tests {
     ) {
         let source = format!(
             r#"
+# gaia-capability-policy/v1
 schema = "gaia.capability-policy/v1"
 [[handles]]
 handle = "cf"
@@ -287,10 +304,11 @@ max_spend_usd = 0
     #[tokio::test]
     async fn cloudflare_operations_map_to_exact_paths() {
         let (broker, custody, _) = broker("inner", "\"gaia\"", false);
-        assert!(broker.token_verify("gaia", "cf").await.is_ok());
-        assert!(broker.zones_read("gaia", "cf").await.is_ok());
-        assert!(broker.dns_read("gaia", "cf", "zone_123-abc").await.is_ok());
-        assert!(broker.dns_plan("gaia", "cf", &[], &[]).is_ok());
+        let gaia = VerifiedPrincipal::for_test("gaia");
+        assert!(broker.token_verify(&gaia, "cf").await.is_ok());
+        assert!(broker.zones_read(&gaia, "cf").await.is_ok());
+        assert!(broker.dns_read(&gaia, "cf", "zone_123-abc").await.is_ok());
+        assert!(broker.dns_plan(&gaia, "cf", &[], &[]).is_ok());
         let requests = custody
             .requests
             .lock()
@@ -317,8 +335,9 @@ max_spend_usd = 0
     #[tokio::test]
     async fn invalid_zone_ids_are_refused_before_custody() {
         let (broker, custody, path) = broker("outer", "\"gaia\"", false);
+        let gaia = VerifiedPrincipal::for_test("gaia");
         for zone_id in ["", ".", "..", "a/b", "a?x=1", "a#fragment", "a%2fb"] {
-            assert!(broker.dns_read("gaia", "cf", zone_id).await.is_err());
+            assert!(broker.dns_read(&gaia, "cf", zone_id).await.is_err());
         }
         assert!(
             custody
@@ -332,38 +351,41 @@ max_spend_usd = 0
 
     #[tokio::test]
     async fn state_principal_and_approval_matrix_is_enforced() {
+        let gaia = VerifiedPrincipal::for_test("gaia");
         let (null, _, _) = broker("null", "", false);
-        assert!(null.token_verify("gaia", "cf").await.is_err());
-        assert!(null.zones_read("gaia", "cf").await.is_err());
-        assert!(null.dns_read("gaia", "cf", "zone").await.is_err());
-        assert!(null.dns_plan("gaia", "cf", &[], &[]).is_err());
+        assert!(null.token_verify(&gaia, "cf").await.is_err());
+        assert!(null.zones_read(&gaia, "cf").await.is_err());
+        assert!(null.dns_read(&gaia, "cf", "zone").await.is_err());
+        assert!(null.dns_plan(&gaia, "cf", &[], &[]).is_err());
 
         let (outer, _, _) = broker("outer", "\"gaia\"", false);
-        assert!(outer.token_verify("gaia", "cf").await.is_ok());
-        assert!(outer.zones_read("gaia", "cf").await.is_ok());
-        assert!(outer.dns_read("gaia", "cf", "zone").await.is_ok());
-        assert!(outer.dns_plan("gaia", "cf", &[], &[]).is_err());
+        assert!(outer.token_verify(&gaia, "cf").await.is_ok());
+        assert!(outer.zones_read(&gaia, "cf").await.is_ok());
+        assert!(outer.dns_read(&gaia, "cf", "zone").await.is_ok());
+        assert!(outer.dns_plan(&gaia, "cf", &[], &[]).is_err());
 
         let (inner, _, _) = broker("inner", "\"gaia\"", false);
-        assert!(inner.token_verify("gaia", "cf").await.is_ok());
-        assert!(inner.zones_read("gaia", "cf").await.is_ok());
-        assert!(inner.dns_read("gaia", "cf", "zone").await.is_ok());
-        assert!(inner.dns_plan("gaia", "cf", &[], &[]).is_ok());
+        assert!(inner.token_verify(&gaia, "cf").await.is_ok());
+        assert!(inner.zones_read(&gaia, "cf").await.is_ok());
+        assert!(inner.dns_read(&gaia, "cf", "zone").await.is_ok());
+        assert!(inner.dns_plan(&gaia, "cf", &[], &[]).is_ok());
 
         for approval in [false, true] {
             let requester = if approval { "gaia" } else { "other" };
+            let requester = VerifiedPrincipal::for_test(requester);
             let (refused, _, _) = broker("inner", "\"gaia\"", approval);
-            assert!(refused.token_verify(requester, "cf").await.is_err());
-            assert!(refused.zones_read(requester, "cf").await.is_err());
-            assert!(refused.dns_read(requester, "cf", "zone").await.is_err());
-            assert!(refused.dns_plan(requester, "cf", &[], &[]).is_err());
+            assert!(refused.token_verify(&requester, "cf").await.is_err());
+            assert!(refused.zones_read(&requester, "cf").await.is_err());
+            assert!(refused.dns_read(&requester, "cf", "zone").await.is_err());
+            assert!(refused.dns_plan(&requester, "cf", &[], &[]).is_err());
         }
     }
 
     #[test]
     fn refused_dns_plan_is_audited() {
         let (broker, _, path) = broker("outer", "\"gaia\"", false);
-        assert!(broker.dns_plan("gaia", "cf", &[], &[]).is_err());
+        let gaia = VerifiedPrincipal::for_test("gaia");
+        assert!(broker.dns_plan(&gaia, "cf", &[], &[]).is_err());
         let text = std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{error}"));
         let entry: AuditEntry =
             serde_json::from_str(text.trim()).unwrap_or_else(|error| panic!("{error}"));

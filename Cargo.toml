@@ -75,7 +75,7 @@ exclude = [
 [workspace.package]
 version = "4.57.0"
 edition = "2024"
-rust-version = "1.87"
+rust-version = "1.93"
 authors = ["biomeOS Team"]
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/ecoPrimals/biomeOS"
@@ -120,6 +120,8 @@ dashmap = "6"
 
 # Networking
 hyper = { version = "1.0", default-features = false, features = ["client", "server", "http1"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+keyring = { version = "3.6", default-features = false, features = ["apple-native", "linux-native", "windows-native"] }
 
 # Testing
 temp-env = { version = "0.3", features = ["async_closure"] }

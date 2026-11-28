@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub const POLICY_SCHEMA: &str = "gaia.capability-policy/v1";
+pub const POLICY_MAGIC: &str = "# gaia-capability-policy/v1";
 pub const TOKEN_VERIFY_PATH: &str = "/client/v4/user/tokens/verify";
 pub const ZONES_READ_PATH: &str = "/client/v4/zones";
 pub const DNS_READ_PATH_TEMPLATE: &str = "/client/v4/zones/{zone_id}/dns_records";
@@ -34,6 +35,30 @@ pub enum CapabilityState {
     Null,
     Outer,
     Inner,
+}
+
+/// Secret-free evidence required to move a capability boundary.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TransitionEvidence {
+    pub custody_imported: bool,
+    pub owner_approved: bool,
+    pub outer_access_revoked: bool,
+}
+
+/// Validate a state transition without moving or exposing the underlying key.
+pub const fn transition_allowed(
+    from: CapabilityState,
+    to: CapabilityState,
+    evidence: TransitionEvidence,
+) -> bool {
+    match (from, to) {
+        (current, next) if current as u8 == next as u8 => true,
+        (_, CapabilityState::Null) => true,
+        (CapabilityState::Null, CapabilityState::Inner) => evidence.custody_imported,
+        (CapabilityState::Inner, CapabilityState::Outer) => evidence.owner_approved,
+        (CapabilityState::Outer, CapabilityState::Inner) => evidence.outer_access_revoked,
+        _ => false,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
@@ -109,6 +134,8 @@ pub struct BudgetPolicy {
 pub enum PolicyError {
     #[error("policy path must end in .policy.pi")]
     Extension,
+    #[error("policy must begin with the gaia capability-policy magic header")]
+    Magic,
     #[error("could not read policy: {0}")]
     Read(#[from] std::io::Error),
     #[error("invalid policy TOML: {0}")]
@@ -144,6 +171,9 @@ impl Policy {
     }
 
     pub fn parse(source: &str) -> Result<Self, PolicyError> {
+        if source.trim_start().lines().next() != Some(POLICY_MAGIC) {
+            return Err(PolicyError::Magic);
+        }
         let policy: Self = toml::from_str(source)?;
         policy.validate()?;
         Ok(policy)
@@ -256,6 +286,7 @@ mod tests {
     use super::*;
 
     const BASE: &str = r#"
+# gaia-capability-policy/v1
 schema = "gaia.capability-policy/v1"
 [[handles]]
 handle = "cf-main"
@@ -367,6 +398,38 @@ max_spend_usd = 0
         assert!(matches!(
             Policy::from_path(&path),
             Err(PolicyError::Extension)
+        ));
+    }
+
+    #[test]
+    fn magic_header_and_state_transition_rules_are_enforced() {
+        assert!(matches!(
+            Policy::parse(BASE.trim_start_matches("\n# gaia-capability-policy/v1")),
+            Err(PolicyError::Magic)
+        ));
+        let imported = TransitionEvidence {
+            custody_imported: true,
+            ..TransitionEvidence::default()
+        };
+        assert!(transition_allowed(
+            CapabilityState::Null,
+            CapabilityState::Inner,
+            imported
+        ));
+        assert!(!transition_allowed(
+            CapabilityState::Null,
+            CapabilityState::Outer,
+            imported
+        ));
+        assert!(!transition_allowed(
+            CapabilityState::Inner,
+            CapabilityState::Outer,
+            TransitionEvidence::default()
+        ));
+        assert!(transition_allowed(
+            CapabilityState::Inner,
+            CapabilityState::Null,
+            TransitionEvidence::default()
         ));
     }
 }

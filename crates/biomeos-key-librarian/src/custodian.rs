@@ -1,0 +1,408 @@
+//! Custodian-side JSON-RPC dispatch and constrained provider HTTP.
+//!
+//! This module intentionally does not implement `Debug` for service or sender
+//! types and never returns request headers. Custody failures are converted to
+//! fixed protocol messages so secret material cannot escape through errors.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::StreamExt;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use thiserror::Error;
+use zeroize::Zeroizing;
+
+use crate::custody::{
+    AuthenticatedSender, BearDogTransport, CustodyError, CustodyFuture, ImportRequest,
+    JsonRpcError, JsonRpcRequest, JsonRpcResponse, ProviderRequest, ProviderResponse,
+    RedirectPolicy, SecretCustody,
+};
+use crate::policy::{HttpMethod, ProviderPolicy};
+
+const JSONRPC_VERSION: &str = "2.0";
+const METHOD_NOT_FOUND: i64 = -32601;
+const INVALID_REQUEST: i64 = -32600;
+const INVALID_PARAMS: i64 = -32602;
+const INTERNAL_ERROR: i64 = -32603;
+const ALLOWED_HOST: &str = "api.cloudflare.com";
+
+pub type IdentityFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<IdentityVerification, CustodianError>> + Send + 'a>>;
+
+/// Input accepted by the `identity.verify` custodian method.
+///
+/// The proof is opaque to this layer; the injected verifier owns its format.
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct IdentityVerifyRequest {
+    pub subject: String,
+    pub proof: Vec<u8>,
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct IdentityVerification {
+    pub verified: bool,
+}
+
+pub trait IdentityVerifier: Send + Sync {
+    fn verify(&self, request: IdentityVerifyRequest) -> IdentityFuture<'_>;
+}
+
+/// Delegates caller proof verification to BearDog's ionic-token verifier.
+pub struct BearDogIdentityVerifier<T> {
+    transport: T,
+}
+
+impl<T> BearDogIdentityVerifier<T> {
+    pub const fn new(transport: T) -> Self {
+        Self { transport }
+    }
+}
+
+impl<T: BearDogTransport> IdentityVerifier for BearDogIdentityVerifier<T> {
+    fn verify(&self, request: IdentityVerifyRequest) -> IdentityFuture<'_> {
+        Box::pin(async move {
+            let token = Zeroizing::new(
+                String::from_utf8(request.proof).map_err(|_| CustodianError::Identity)?,
+            );
+            let response = self
+                .transport
+                .call(JsonRpcRequest {
+                    jsonrpc: JSONRPC_VERSION.to_owned(),
+                    id: 0,
+                    method: "auth.verify_ionic".to_owned(),
+                    params: serde_json::json!({
+                        "token": token.as_str(),
+                        "method": "custody.provider_send",
+                    }),
+                })
+                .await
+                .map_err(|_| CustodianError::Identity)?;
+            let result = response.result.ok_or(CustodianError::Identity)?;
+            let verified = result.get("valid").and_then(Value::as_bool) == Some(true)
+                && result.get("scope_ok").and_then(Value::as_bool) == Some(true)
+                && result
+                    .pointer("/claims/sub")
+                    .and_then(Value::as_str)
+                    .is_some_and(|subject| subject == request.subject);
+            Ok(IdentityVerification { verified })
+        })
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum CustodianError {
+    #[error("identity verification failed")]
+    Identity,
+    #[error("provider request refused")]
+    Refused,
+    #[error("provider unavailable")]
+    Unavailable,
+    #[error("provider response is too large")]
+    ResponseTooLarge,
+}
+
+/// Strict dispatcher for the complete custodian RPC surface.
+pub struct CustodianHandler<C, V> {
+    custody: Arc<C>,
+    identity: Arc<V>,
+}
+
+impl<C, V> CustodianHandler<C, V> {
+    pub fn new(custody: Arc<C>, identity: Arc<V>) -> Self {
+        Self { custody, identity }
+    }
+}
+
+impl<C, V> CustodianHandler<C, V>
+where
+    C: SecretCustody,
+    V: IdentityVerifier,
+{
+    pub async fn handle(&self, request: JsonRpcRequest) -> JsonRpcResponse {
+        let id = request.id;
+        if request.jsonrpc != JSONRPC_VERSION {
+            return rpc_error(id, INVALID_REQUEST, "invalid request");
+        }
+
+        match request.method.as_str() {
+            "custody.import" => self.import(id, request.params).await,
+            "custody.provider_send" => self.provider_send(id, request.params).await,
+            "identity.verify" => self.identity_verify(id, request.params).await,
+            _ => rpc_error(id, METHOD_NOT_FOUND, "method not found"),
+        }
+    }
+
+    async fn import(&self, id: u64, params: Value) -> JsonRpcResponse {
+        let params: ImportParams = match serde_json::from_value(params) {
+            Ok(params) => params,
+            Err(_) => return rpc_error(id, INVALID_PARAMS, "invalid params"),
+        };
+        let request = ImportRequest {
+            handle: params.handle,
+            secret: Zeroizing::new(params.secret),
+            provider: params.provider,
+        };
+        match self.custody.import(request).await {
+            Ok(()) => rpc_result(id, Value::Null),
+            Err(_) => rpc_error(id, INTERNAL_ERROR, "custody operation failed"),
+        }
+    }
+
+    async fn provider_send(&self, id: u64, params: Value) -> JsonRpcResponse {
+        let params: ProviderSendParams = match serde_json::from_value(params) {
+            Ok(params) => params,
+            Err(_) => return rpc_error(id, INVALID_PARAMS, "invalid params"),
+        };
+        match self.custody.send(params.handle, params.request).await {
+            Ok(response) => match serde_json::to_value(response) {
+                Ok(value) => rpc_result(id, value),
+                Err(_) => rpc_error(id, INTERNAL_ERROR, "custody operation failed"),
+            },
+            Err(_) => rpc_error(id, INTERNAL_ERROR, "custody operation failed"),
+        }
+    }
+
+    async fn identity_verify(&self, id: u64, params: Value) -> JsonRpcResponse {
+        let params: IdentityVerifyRequest = match serde_json::from_value(params) {
+            Ok(params) => params,
+            Err(_) => return rpc_error(id, INVALID_PARAMS, "invalid params"),
+        };
+        match self.identity.verify(params).await {
+            Ok(verification) => match serde_json::to_value(verification) {
+                Ok(value) => rpc_result(id, value),
+                Err(_) => rpc_error(id, INTERNAL_ERROR, "identity operation failed"),
+            },
+            Err(_) => rpc_error(id, INTERNAL_ERROR, "identity operation failed"),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportParams {
+    handle: String,
+    secret: String,
+    provider: ProviderPolicy,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProviderSendParams {
+    handle: String,
+    request: ProviderRequest,
+}
+
+fn rpc_result(id: u64, result: Value) -> JsonRpcResponse {
+    JsonRpcResponse {
+        jsonrpc: JSONRPC_VERSION.to_owned(),
+        id,
+        result: Some(result),
+        error: None,
+    }
+}
+
+fn rpc_error(id: u64, code: i64, message: &'static str) -> JsonRpcResponse {
+    JsonRpcResponse {
+        jsonrpc: JSONRPC_VERSION.to_owned(),
+        id,
+        result: None,
+        error: Some(JsonRpcError {
+            code,
+            message: message.to_owned(),
+        }),
+    }
+}
+
+#[derive(Clone)]
+pub struct ProviderHttpConfig {
+    pub timeout: Duration,
+    pub connect_timeout: Duration,
+    pub max_response_bytes: usize,
+}
+
+impl ProviderHttpConfig {
+    fn validate(&self) -> Result<(), CustodianError> {
+        if self.timeout.is_zero() || self.connect_timeout.is_zero() || self.max_response_bytes == 0
+        {
+            return Err(CustodianError::Refused);
+        }
+        Ok(())
+    }
+}
+
+/// HTTP sender pinned to the current read-only Cloudflare slice.
+pub struct CloudflareHttpSender {
+    client: reqwest::Client,
+    max_response_bytes: usize,
+}
+
+impl CloudflareHttpSender {
+    pub fn new(config: &ProviderHttpConfig) -> Result<Self, CustodianError> {
+        config.validate()?;
+        let client = reqwest::Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(config.connect_timeout)
+            .timeout(config.timeout)
+            .build()
+            .map_err(|_| CustodianError::Unavailable)?;
+        Ok(Self {
+            client,
+            max_response_bytes: config.max_response_bytes,
+        })
+    }
+
+    async fn send_inner(
+        &self,
+        request: ProviderRequest,
+        authorization: Zeroizing<String>,
+    ) -> Result<ProviderResponse, CustodianError> {
+        validate_provider_request(&request)?;
+
+        let url = reqwest::Url::parse(&format!("https://{ALLOWED_HOST}{}", request.path))
+            .map_err(|_| CustodianError::Refused)?;
+        if url.scheme() != "https"
+            || url.host_str() != Some(ALLOWED_HOST)
+            || url.port().is_some()
+            || url.username() != ""
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || url.path() != request.path
+        {
+            return Err(CustodianError::Refused);
+        }
+
+        let token = authorization
+            .strip_prefix("Bearer ")
+            .filter(|token| !token.is_empty())
+            .ok_or(CustodianError::Refused)?;
+        let token_pattern = Zeroizing::new(token.as_bytes().to_vec());
+        let bearer_pattern = Zeroizing::new(authorization.as_bytes().to_vec());
+        let mut header = reqwest::header::HeaderValue::from_bytes(authorization.as_bytes())
+            .map_err(|_| CustodianError::Refused)?;
+        header.set_sensitive(true);
+
+        let response = self
+            .client
+            .get(url)
+            .header(reqwest::header::AUTHORIZATION, header)
+            .send()
+            .await
+            .map_err(|_| CustodianError::Unavailable)?;
+        let status = response.status().as_u16();
+        if response.content_length().is_some_and(|length| {
+            length > u64::try_from(self.max_response_bytes).unwrap_or(u64::MAX)
+        }) {
+            return Err(CustodianError::ResponseTooLarge);
+        }
+
+        let mut body = Vec::with_capacity(
+            response
+                .content_length()
+                .and_then(|length| usize::try_from(length).ok())
+                .unwrap_or(0)
+                .min(self.max_response_bytes),
+        );
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|_| CustodianError::Unavailable)?;
+            if body.len().saturating_add(chunk.len()) > self.max_response_bytes {
+                return Err(CustodianError::ResponseTooLarge);
+            }
+            body.extend_from_slice(&chunk);
+        }
+
+        mask_all(&mut body, bearer_pattern.as_slice());
+        mask_all(&mut body, token_pattern.as_slice());
+        Ok(ProviderResponse { status, body })
+    }
+}
+
+impl AuthenticatedSender for CloudflareHttpSender {
+    fn send(
+        &self,
+        request: ProviderRequest,
+        authorization: Zeroizing<String>,
+    ) -> CustodyFuture<'_, ProviderResponse> {
+        Box::pin(async move {
+            self.send_inner(request, authorization)
+                .await
+                .map_err(|error| match error {
+                    CustodianError::Refused => CustodyError::Refused("provider boundary"),
+                    CustodianError::ResponseTooLarge => {
+                        CustodyError::Protocol("provider response too large".to_owned())
+                    }
+                    CustodianError::Identity | CustodianError::Unavailable => {
+                        CustodyError::Unavailable
+                    }
+                })
+        })
+    }
+}
+
+fn validate_provider_request(request: &ProviderRequest) -> Result<(), CustodianError> {
+    if request.host != ALLOWED_HOST
+        || request.method != HttpMethod::Get
+        || request.body.is_some()
+        || request.redirect != RedirectPolicy::Deny
+        || !request.path.starts_with('/')
+        || request.path.starts_with("//")
+        || request
+            .path
+            .chars()
+            .any(|character| matches!(character, '?' | '#' | '\r' | '\n'))
+    {
+        return Err(CustodianError::Refused);
+    }
+    Ok(())
+}
+
+fn mask_all(body: &mut Vec<u8>, needle: &[u8]) {
+    const MASK: &[u8] = b"[REDACTED]";
+    if needle.is_empty() {
+        return;
+    }
+    let mut cursor = 0;
+    while let Some(offset) = body[cursor..]
+        .windows(needle.len())
+        .position(|window| window == needle)
+    {
+        let start = cursor + offset;
+        body.splice(start..start + needle.len(), MASK.iter().copied());
+        cursor = start + MASK.len();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn masks_bearer_and_bare_token() {
+        let mut body = b"Bearer secret; reflected=secret".to_vec();
+        mask_all(&mut body, b"Bearer secret");
+        mask_all(&mut body, b"secret");
+        assert_eq!(body, b"[REDACTED]; reflected=[REDACTED]");
+    }
+
+    #[test]
+    fn provider_boundary_rejects_non_get_and_authority_paths() {
+        let mut request = ProviderRequest {
+            host: ALLOWED_HOST.to_owned(),
+            method: HttpMethod::Post,
+            path: "/client/v4/zones".to_owned(),
+            body: None,
+            redirect: RedirectPolicy::Deny,
+        };
+        assert!(validate_provider_request(&request).is_err());
+        request.method = HttpMethod::Get;
+        request.path = "//evil.invalid/path".to_owned();
+        assert!(validate_provider_request(&request).is_err());
+    }
+}

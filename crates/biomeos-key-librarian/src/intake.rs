@@ -232,6 +232,7 @@ mod tests {
         Arc::new(
             Policy::parse(
                 r#"
+# gaia-capability-policy/v1
 schema = "gaia.capability-policy/v1"
 [[handles]]
 handle = "cf"

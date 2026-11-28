@@ -3,12 +3,20 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use biomeos_key_librarian::audit;
-use biomeos_key_librarian::custody::{
-    BearDogCustody, BearDogTransport, CustodyError, CustodyFuture, JsonRpcRequest, JsonRpcResponse,
+use biomeos_key_librarian::broker::Broker;
+use biomeos_key_librarian::cloudflare::DnsRecord;
+use biomeos_key_librarian::custodian::{
+    BearDogIdentityVerifier, CloudflareHttpSender, CustodianHandler, ProviderHttpConfig,
 };
+use biomeos_key_librarian::custody::{BearDogCustody, KeyringCustody};
+use biomeos_key_librarian::identity::BearDogAuthenticator;
 use biomeos_key_librarian::intake;
+use biomeos_key_librarian::ipc::{
+    IpcConfig, LocalEndpoint, LocalJsonRpcTransport, serve_custodian,
+};
 use biomeos_key_librarian::policy::Policy;
 use clap::{Parser, Subcommand};
+use zeroize::Zeroizing;
 
 #[derive(Debug, Parser)]
 #[command(name = "biomeos-key-librarian")]
@@ -28,6 +36,32 @@ enum Command {
         policy: PathBuf,
         #[arg(long, default_value = "127.0.0.1:0")]
         listen: SocketAddr,
+        #[arg(long, default_value_t = default_custodian_endpoint().to_owned())]
+        custodian_endpoint: String,
+    },
+    Custodian {
+        #[arg(long, default_value_t = default_custodian_endpoint().to_owned())]
+        listen: String,
+        #[arg(long, default_value_t = default_bear_dog_endpoint().to_owned())]
+        bear_dog_endpoint: String,
+        #[arg(long, default_value = "eco.primals.gaia.librarian")]
+        vault_service: String,
+    },
+    Cloudflare {
+        #[arg(long)]
+        policy: PathBuf,
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long, default_value_t = default_custodian_endpoint().to_owned())]
+        custodian_endpoint: String,
+        #[arg(long, default_value_t = default_bear_dog_endpoint().to_owned())]
+        bear_dog_endpoint: String,
+        #[arg(long)]
+        principal: String,
+        #[arg(long)]
+        proof_file: PathBuf,
+        #[command(subcommand)]
+        operation: CloudflareCommand,
     },
     Ledger {
         #[command(subcommand)]
@@ -45,12 +79,23 @@ enum LedgerCommand {
     Verify { path: PathBuf },
 }
 
-struct UnavailableBearDog;
-
-impl BearDogTransport for UnavailableBearDog {
-    fn call(&self, _request: JsonRpcRequest) -> CustodyFuture<'_, JsonRpcResponse> {
-        Box::pin(async { Err(CustodyError::Unavailable) })
-    }
+#[derive(Debug, Subcommand)]
+enum CloudflareCommand {
+    TokenVerify {
+        handle: String,
+    },
+    ZonesRead {
+        handle: String,
+    },
+    DnsRead {
+        handle: String,
+        zone_id: String,
+    },
+    DnsPlan {
+        handle: String,
+        current: PathBuf,
+        desired: PathBuf,
+    },
 }
 
 #[tokio::main]
@@ -68,16 +113,148 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let count = audit::verify(&path)?;
             println!("valid ledger: {count} entries");
         }
-        Command::Serve { policy, listen } => {
+        Command::Serve {
+            policy,
+            listen,
+            custodian_endpoint,
+        } => {
             refuse_non_loopback(listen.ip())?;
             let policy = Arc::new(Policy::from_path(&policy)?);
-            let custody = Arc::new(BearDogCustody::new(UnavailableBearDog));
+            let transport = local_transport(&custodian_endpoint)?;
+            let custody = Arc::new(BearDogCustody::new(transport));
             let url = intake::serve(listen, custody, policy).await?;
             println!("Blind Librarian intake: {url}");
             futures::future::pending::<()>().await;
         }
+        Command::Custodian {
+            listen,
+            bear_dog_endpoint,
+            vault_service,
+        } => {
+            let sender = Arc::new(CloudflareHttpSender::new(&ProviderHttpConfig {
+                timeout: std::time::Duration::from_secs(30),
+                connect_timeout: std::time::Duration::from_secs(10),
+                max_response_bytes: 1024 * 1024,
+            })?);
+            let custody = Arc::new(KeyringCustody::new(vault_service, sender));
+            let verifier = Arc::new(BearDogIdentityVerifier::new(local_transport(
+                &bear_dog_endpoint,
+            )?));
+            let handler = Arc::new(CustodianHandler::new(custody, verifier));
+            run_custodian(listen, handler).await?;
+        }
+        Command::Cloudflare {
+            policy,
+            ledger,
+            custodian_endpoint,
+            bear_dog_endpoint,
+            principal,
+            proof_file,
+            operation,
+        } => {
+            let proof = Zeroizing::new(tokio::fs::read(proof_file).await?);
+            let verified = BearDogAuthenticator::new(local_transport(&bear_dog_endpoint)?)
+                .verify(principal, proof)
+                .await?;
+            let broker = Broker::new(
+                Policy::from_path(&policy)?,
+                Arc::new(BearDogCustody::new(local_transport(&custodian_endpoint)?)),
+                Arc::new(audit::AuditLedger::open(ledger)?),
+            );
+            match operation {
+                CloudflareCommand::TokenVerify { handle } => {
+                    print_provider_response(&broker.token_verify(&verified, &handle).await?);
+                }
+                CloudflareCommand::ZonesRead { handle } => {
+                    print_provider_response(&broker.zones_read(&verified, &handle).await?);
+                }
+                CloudflareCommand::DnsRead { handle, zone_id } => {
+                    print_provider_response(&broker.dns_read(&verified, &handle, &zone_id).await?);
+                }
+                CloudflareCommand::DnsPlan {
+                    handle,
+                    current,
+                    desired,
+                } => {
+                    let current = read_dns_records(&current).await?;
+                    let desired = read_dns_records(&desired).await?;
+                    let plan = broker.dns_plan(&verified, &handle, &current, &desired)?;
+                    println!("{}", serde_json::to_string_pretty(&plan)?);
+                }
+            }
+        }
     }
     Ok(())
+}
+
+async fn read_dns_records(
+    path: &std::path::Path,
+) -> Result<Vec<DnsRecord>, Box<dyn std::error::Error>> {
+    Ok(serde_json::from_slice(&tokio::fs::read(path).await?)?)
+}
+
+fn print_provider_response(response: &biomeos_key_librarian::custody::ProviderResponse) {
+    println!("HTTP {}", response.status);
+    println!("{}", String::from_utf8_lossy(&response.body));
+}
+
+fn local_transport(endpoint: &str) -> Result<LocalJsonRpcTransport, Box<dyn std::error::Error>> {
+    LocalJsonRpcTransport::new(IpcConfig {
+        endpoint: local_endpoint(endpoint),
+        connect_timeout: std::time::Duration::from_secs(5),
+        request_timeout: std::time::Duration::from_secs(60),
+        max_request_bytes: 128 * 1024,
+        max_response_bytes: 2 * 1024 * 1024,
+    })
+    .map_err(Into::into)
+}
+
+#[cfg(windows)]
+fn local_endpoint(endpoint: &str) -> LocalEndpoint {
+    LocalEndpoint::NamedPipe(endpoint.to_owned())
+}
+
+#[cfg(unix)]
+fn local_endpoint(endpoint: &str) -> LocalEndpoint {
+    LocalEndpoint::Unix(PathBuf::from(endpoint))
+}
+
+async fn run_custodian<C, V>(
+    endpoint: String,
+    handler: Arc<CustodianHandler<C, V>>,
+) -> Result<(), biomeos_key_librarian::ipc::IpcError>
+where
+    C: biomeos_key_librarian::custody::SecretCustody + 'static,
+    V: biomeos_key_librarian::custodian::IdentityVerifier + 'static,
+{
+    #[cfg(windows)]
+    {
+        serve_custodian(endpoint, handler, 128 * 1024).await
+    }
+    #[cfg(unix)]
+    {
+        serve_custodian(PathBuf::from(endpoint), handler, 128 * 1024).await
+    }
+}
+
+#[cfg(windows)]
+fn default_custodian_endpoint() -> &'static str {
+    r"\\.\pipe\gaia-key-custodian"
+}
+
+#[cfg(unix)]
+fn default_custodian_endpoint() -> &'static str {
+    "/tmp/gaia-key-custodian.sock"
+}
+
+#[cfg(windows)]
+fn default_bear_dog_endpoint() -> &'static str {
+    r"\\.\pipe\beardog"
+}
+
+#[cfg(unix)]
+fn default_bear_dog_endpoint() -> &'static str {
+    "/tmp/beardog.sock"
 }
 
 fn refuse_non_loopback(ip: IpAddr) -> Result<(), &'static str> {
