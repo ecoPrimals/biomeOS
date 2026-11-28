@@ -65,6 +65,7 @@ members = [
     "crates/biomeos-genome-factory",
     "crates/biomeos-pseudospore",  # pseudoSpore envelope validation (NC-1.4)
     "crates/gaia-ide",  # Gaia IDE — sovereign agentic editor (Monaco + Ollama + Forgejo)
+    "crates/biomeos-key-librarian",  # Blind capability broker and custody intake
 ]
 exclude = [
     "tools",    # Standalone workspace for dev/integration tools

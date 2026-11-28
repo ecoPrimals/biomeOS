@@ -638,6 +638,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "biomeos-key-librarian"
+version = "4.57.0"
+dependencies = [
+ "axum",
+ "blake3",
+ "clap",
+ "futures",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.19",
+ "tokio",
+ "toml",
+ "tower",
+ "zeroize",
+]
+
+[[package]]
 name = "biomeos-manifest"
 version = "4.57.0"
 dependencies = [
