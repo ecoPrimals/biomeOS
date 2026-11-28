@@ -83,8 +83,7 @@ impl QemuVm {
             .arg("-p")
             .arg(self.pid.to_string())
             .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
+            .is_ok_and(|o| o.status.success())
     }
 }
 

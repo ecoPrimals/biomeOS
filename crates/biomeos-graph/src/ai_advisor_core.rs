@@ -123,17 +123,15 @@ impl super::AiGraphAdvisor {
                         return Ok(suggestions);
                     }
                 }
-                Ok(self.get_local_suggestions(graph))
             }
             Ok(Err(e)) => {
                 warn!("Squirrel request failed: {}, using local patterns", e);
-                Ok(self.get_local_suggestions(graph))
             }
             Err(_) => {
                 warn!("Squirrel request timed out, using local patterns");
-                Ok(self.get_local_suggestions(graph))
             }
         }
+        Ok(self.get_local_suggestions(graph))
     }
 
     /// Send learning event to Squirrel
@@ -165,13 +163,12 @@ impl super::AiGraphAdvisor {
         {
             Ok(_) => {
                 debug!("Learning event sent to Squirrel: {}", event.event_type);
-                Ok(())
             }
             Err(e) => {
                 warn!("Failed to send learning event to Squirrel: {}", e);
-                Ok(())
             }
         }
+        Ok(())
     }
 
     /// Send feedback on a suggestion
@@ -205,13 +202,12 @@ impl super::AiGraphAdvisor {
                     "Feedback sent to Squirrel for suggestion: {}",
                     feedback.suggestion_id
                 );
-                Ok(())
             }
             Err(e) => {
                 warn!("Failed to send feedback to Squirrel: {}", e);
-                Ok(())
             }
         }
+        Ok(())
     }
 
     /// Learn from graph events by forwarding to Squirrel when available.

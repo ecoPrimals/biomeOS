@@ -10,8 +10,10 @@ use biomeos_core::method_gate::CallerContext;
 use biomeos_types::env_config::vars;
 use serde_json::{Value, json};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use super::NeuralApiServer;
+use crate::neural_router::NeuralRouter;
 
 const EMPTY_ENV: [(&str, Option<&str>); 0] = [];
 
@@ -26,11 +28,13 @@ fn make_ionic_token(payload: &Value) -> String {
 
 fn create_test_server() -> NeuralApiServer {
     let temp = tempfile::tempdir().expect("tempdir");
-    NeuralApiServer::new(
+    let mut server = NeuralApiServer::new(
         temp.path(),
         "enrichment-test-family",
         temp.path().join("n.sock"),
-    )
+    );
+    server.router = Arc::new(NeuralRouter::new("enrichment-test-family"));
+    server
 }
 
 #[tokio::test]

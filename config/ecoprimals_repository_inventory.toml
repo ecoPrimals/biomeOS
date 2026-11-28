@@ -1,0 +1,884 @@
+# Generated read-only ecoPrimals repository inventory. No credentials or remote URLs.
+schema = "biomeos.convergence-inventory/v1"
+generated_utc = "2026-11-28T15:00:11.7941946Z"
+
+[[repositories]]
+name = ".github"
+visibility = "public"
+default_branch = "main"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-10-24T17:36:16Z"
+local_mirror = false
+
+[[repositories]]
+name = "agentReagents"
+visibility = "public"
+default_branch = "main"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-11-17T03:44:21Z"
+local_mirror = true
+local_commit = "7e91dd2b93a1b337268199bc770cf4853c13d11b"
+local_dirty = false
+
+[[repositories]]
+name = "airSpring"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:27:16Z"
+local_mirror = false
+
+[[repositories]]
+name = "AMRGuard"
+visibility = "public"
+default_branch = "main"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-10-22T00:50:50Z"
+local_mirror = false
+
+[[repositories]]
+name = "barraCuda"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "compute"
+updated_utc = "2026-10-26T07:07:26Z"
+local_mirror = true
+local_commit = "a1ce50da4c92c411e950e069a0a80dbaa564947e"
+local_dirty = true
+
+[[repositories]]
+name = "bearDog"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "crypto-custody"
+updated_utc = "2026-10-22T02:36:34Z"
+local_mirror = true
+local_commit = "13677812a27ac04a9df91553969b2d01beb0772b"
+local_dirty = false
+
+[[repositories]]
+name = "benchScale"
+visibility = "public"
+default_branch = "main"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-11-17T03:44:22Z"
+local_mirror = true
+local_commit = "2c75ed1a12aea75d0ff2982429702802f575d042"
+local_dirty = false
+
+[[repositories]]
+name = "bingoCube"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "unclassified"
+updated_utc = "2026-10-22T03:10:48Z"
+local_mirror = true
+local_commit = "11ed30a23d618685d62b53c8e9e0b3a103b8b37c"
+local_dirty = false
+
+[[repositories]]
+name = "biomeOS"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "control-plane"
+updated_utc = "2026-11-04T18:57:35Z"
+local_mirror = true
+local_commit = "f794b56ed77f05050a083795247cd7d425343861"
+local_dirty = true
+
+[[repositories]]
+name = "blueFish"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:26:50Z"
+local_mirror = false
+
+[[repositories]]
+name = "caddy"
+visibility = "public"
+default_branch = "master"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-10-11T02:10:33Z"
+local_mirror = false
+
+[[repositories]]
+name = "cellMembrane"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "contracts"
+updated_utc = "2026-10-22T02:40:22Z"
+local_mirror = true
+local_commit = "08beb001a8762abb6350a5113ad9357591d066be"
+local_dirty = true
+
+[[repositories]]
+name = "cgDist"
+visibility = "public"
+default_branch = "master"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-10-22T00:50:49Z"
+local_mirror = false
+
+[[repositories]]
+name = "coralForge"
+visibility = "public"
+default_branch = "main"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:26:59Z"
+local_mirror = false
+
+[[repositories]]
+name = "coralReef"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "compute"
+updated_utc = "2026-10-26T07:07:45Z"
+local_mirror = true
+local_commit = "c698741493ddf303967134fc80f8147bc501bc78"
+local_dirty = false
+
+[[repositories]]
+name = "cyrus"
+visibility = "public"
+default_branch = "main"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-10-22T01:01:07Z"
+local_mirror = false
+
+[[repositories]]
+name = "detroit"
+visibility = "public"
+default_branch = "main"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:27:08Z"
+local_mirror = false
+
+[[repositories]]
+name = "dromedary"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:25:53Z"
+local_mirror = true
+local_commit = "c62d6310e34129c0735053141ec915f394b67401"
+local_dirty = false
+
+[[repositories]]
+name = "ecoPrimals.github.io"
+visibility = "public"
+default_branch = "main"
+language = "HTML"
+ownership = "unclassified"
+updated_utc = "2026-11-18T11:24:13Z"
+local_mirror = false
+
+[[repositories]]
+name = "esotericWebb"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:27:32Z"
+local_mirror = true
+local_commit = "3416e7de2c7f0af7bd99adedb672b2846786603d"
+local_dirty = true
+
+[[repositories]]
+name = "fbbs2"
+visibility = "public"
+default_branch = "main"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-10-22T01:01:10Z"
+local_mirror = false
+
+[[repositories]]
+name = "footPrint"
+visibility = "public"
+default_branch = "main"
+language = "TypeScript"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:27:36Z"
+local_mirror = false
+
+[[repositories]]
+name = "forgejo"
+visibility = "public"
+default_branch = "main"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-10-11T02:10:49Z"
+local_mirror = true
+local_commit = "HEAD"
+local_dirty = false
+
+[[repositories]]
+name = "fossilRecord"
+visibility = "public"
+default_branch = "main"
+language = "HTML"
+ownership = "unclassified"
+updated_utc = "2026-10-11T01:59:29Z"
+local_mirror = true
+local_commit = "d0f6cffee7c6d24bbd7424c68259148e6ed8924b"
+local_dirty = true
+
+[[repositories]]
+name = "gaia-mcp"
+visibility = "public"
+default_branch = "main"
+language = "Python"
+ownership = "unclassified"
+updated_utc = "2026-11-03T17:05:05Z"
+local_mirror = false
+
+[[repositories]]
+name = "gaia-seed"
+visibility = "public"
+default_branch = "main"
+language = "HTML"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:27:41Z"
+local_mirror = false
+
+[[repositories]]
+name = "giscus"
+visibility = "public"
+default_branch = "main"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-10-11T02:10:36Z"
+local_mirror = false
+
+[[repositories]]
+name = "gorillas_c"
+visibility = "public"
+default_branch = "main"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-10-22T01:01:09Z"
+local_mirror = false
+
+[[repositories]]
+name = "groundSpring"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:28:07Z"
+local_mirror = false
+
+[[repositories]]
+name = "healthSpring"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:28:23Z"
+local_mirror = false
+
+[[repositories]]
+name = "helixVision"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:28:05Z"
+local_mirror = false
+
+[[repositories]]
+name = "hotSpring"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:28:45Z"
+local_mirror = false
+
+[[repositories]]
+name = "hud"
+visibility = "public"
+default_branch = "main"
+language = "HTML"
+ownership = "unclassified"
+updated_utc = "2026-11-06T18:33:32Z"
+local_mirror = false
+
+[[repositories]]
+name = "hypothesis"
+visibility = "public"
+default_branch = "main"
+language = "HTML"
+ownership = "unclassified"
+updated_utc = "2026-10-22T02:40:26Z"
+local_mirror = false
+
+[[repositories]]
+name = "infra-campfire-site"
+visibility = "public"
+default_branch = "main"
+language = "HTML"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:29:29Z"
+local_mirror = false
+
+[[repositories]]
+name = "infra-cns"
+visibility = "public"
+default_branch = "main"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:29:29Z"
+local_mirror = false
+
+[[repositories]]
+name = "infra-galaxy"
+visibility = "public"
+default_branch = "main"
+language = "HTML"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:29:42Z"
+local_mirror = false
+
+[[repositories]]
+name = "infra-hooks"
+visibility = "public"
+default_branch = "main"
+language = "Shell"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:29:48Z"
+local_mirror = false
+
+[[repositories]]
+name = "infra-membrane"
+visibility = "public"
+default_branch = "main"
+language = "Python"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:29:54Z"
+local_mirror = false
+
+[[repositories]]
+name = "infra-mesh"
+visibility = "public"
+default_branch = "main"
+language = "Python"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:30:02Z"
+local_mirror = false
+
+[[repositories]]
+name = "infra-scripts"
+visibility = "public"
+default_branch = "main"
+language = "Python"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:30:11Z"
+local_mirror = false
+
+[[repositories]]
+name = "infra-signal"
+visibility = "public"
+default_branch = "main"
+language = "Python"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:30:16Z"
+local_mirror = false
+
+[[repositories]]
+name = "initioChem"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:30:27Z"
+local_mirror = false
+
+[[repositories]]
+name = "lithoSpore"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:30:43Z"
+local_mirror = false
+
+[[repositories]]
+name = "loamSpine"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "storage"
+updated_utc = "2026-10-22T02:40:24Z"
+local_mirror = true
+local_commit = "a38199a9615b50f5f16cadfcb81a9f82510b6dd0"
+local_dirty = false
+
+[[repositories]]
+name = "ludoSpring"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:31:12Z"
+local_mirror = false
+
+[[repositories]]
+name = "malaria-drug-resistance-ghana"
+visibility = "public"
+default_branch = "main"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-10-22T00:50:51Z"
+local_mirror = false
+
+[[repositories]]
+name = "membrane-recipe"
+visibility = "public"
+default_branch = "main"
+language = "Python"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:31:15Z"
+local_mirror = false
+
+[[repositories]]
+name = "meshbbs"
+visibility = "public"
+default_branch = "main"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-10-22T01:01:11Z"
+local_mirror = false
+
+[[repositories]]
+name = "metalForge"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:31:16Z"
+local_mirror = false
+
+[[repositories]]
+name = "Midi_Music_From_Protein"
+visibility = "public"
+default_branch = "master"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-10-22T00:40:05Z"
+local_mirror = false
+
+[[repositories]]
+name = "models"
+visibility = "public"
+default_branch = "main"
+language = "Python"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:31:23Z"
+local_mirror = false
+
+[[repositories]]
+name = "nestGate"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "storage"
+updated_utc = "2026-10-22T02:35:39Z"
+local_mirror = true
+local_commit = "5454e12566e962a2eae4fe8bcefd53d0396457fa"
+local_dirty = true
+
+[[repositories]]
+name = "nestgate.io"
+visibility = "public"
+default_branch = "main"
+language = "HTML"
+ownership = "unclassified"
+updated_utc = "2026-11-24T17:55:21Z"
+local_mirror = false
+
+[[repositories]]
+name = "neuralSpring"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:32:08Z"
+local_mirror = false
+
+[[repositories]]
+name = "npu"
+visibility = "public"
+default_branch = "main"
+language = "Shell"
+ownership = "unclassified"
+updated_utc = "2026-11-25T17:11:54Z"
+local_mirror = false
+
+[[repositories]]
+name = "open-pokered"
+visibility = "public"
+default_branch = "master"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-10-22T01:01:13Z"
+local_mirror = false
+
+[[repositories]]
+name = "opsonize-rs"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "unclassified"
+updated_utc = "2026-11-03T17:05:06Z"
+local_mirror = false
+
+[[repositories]]
+name = "petalTongue"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "presentation"
+updated_utc = "2026-10-30T19:49:29Z"
+local_mirror = true
+local_commit = "a138b4e8bb31867e93ad40029d95e11e1f396f49"
+local_dirty = true
+
+[[repositories]]
+name = "plasmidBin"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "unclassified"
+updated_utc = "2026-10-14T18:40:41Z"
+local_mirror = true
+local_commit = "020aac72dcd6c750417ec19cee6a525183f56928"
+local_dirty = true
+
+[[repositories]]
+name = "primalSpring"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "graphs"
+updated_utc = "2026-10-11T02:01:09Z"
+local_mirror = true
+local_commit = "a442a293b845bb94a9b03a22b3f19b4370905451"
+local_dirty = true
+
+[[repositories]]
+name = "projectFOUNDATION"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:31:55Z"
+local_mirror = true
+local_commit = "e1a38d855352a2557c76d2567c8cab06ecdfd162"
+local_dirty = false
+
+[[repositories]]
+name = "projectNUCLEUS"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:32:23Z"
+local_mirror = true
+local_commit = "HEAD"
+local_dirty = false
+
+[[repositories]]
+name = "publicRecord"
+visibility = "public"
+default_branch = "main"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:32:08Z"
+local_mirror = false
+
+[[repositories]]
+name = "reed-it"
+visibility = "public"
+default_branch = "main"
+language = "Python"
+ownership = "unclassified"
+updated_utc = "2026-11-03T17:05:07Z"
+local_mirror = false
+
+[[repositories]]
+name = "rhizoCrypt"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "provenance"
+updated_utc = "2026-11-05T23:45:10Z"
+local_mirror = true
+local_commit = "5d0e579c9e9f9935e14359669af5a03f9acd2c6f"
+local_dirty = true
+
+[[repositories]]
+name = "rustChip"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:32:38Z"
+local_mirror = false
+
+[[repositories]]
+name = "rustdesk"
+visibility = "public"
+default_branch = "master"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-10-11T02:10:31Z"
+local_mirror = false
+
+[[repositories]]
+name = "seq2music"
+visibility = "public"
+default_branch = "main"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-10-22T00:40:09Z"
+local_mirror = false
+
+[[repositories]]
+name = "signal"
+visibility = "public"
+default_branch = "master"
+language = "HTML"
+ownership = "unclassified"
+updated_utc = "2026-10-11T01:59:34Z"
+local_mirror = true
+local_commit = "af58844604a8abc642c7422337de0426979ac2b0"
+local_dirty = true
+
+[[repositories]]
+name = "siltPond"
+visibility = "public"
+default_branch = "main"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-11-25T17:11:56Z"
+local_mirror = false
+
+[[repositories]]
+name = "skunkBat"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "ingestion"
+updated_utc = "2026-10-22T02:35:36Z"
+local_mirror = true
+local_commit = "a0bc95402f5161121f36b02f4f04e6cc9f99c0ec"
+local_dirty = false
+
+[[repositories]]
+name = "songBird"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "transport"
+updated_utc = "2026-10-22T02:35:29Z"
+local_mirror = true
+local_commit = "171cdc1d4a6eafd5e1dbe16f8d40c3ce4042b4ff"
+local_dirty = true
+
+[[repositories]]
+name = "sourDough"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "unclassified"
+updated_utc = "2026-10-22T02:57:42Z"
+local_mirror = true
+local_commit = "648f8f1cfcb1b121186341931e30168b61498c9c"
+local_dirty = false
+
+[[repositories]]
+name = "spateaugur"
+visibility = "public"
+default_branch = "master"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-10-22T00:50:46Z"
+local_mirror = false
+
+[[repositories]]
+name = "sporePrint"
+visibility = "public"
+default_branch = "main"
+language = "Python"
+ownership = "unclassified"
+updated_utc = "2026-11-27T08:34:41Z"
+local_mirror = true
+local_commit = "97c668fe50889653e0d5df841d34e8a046a9f3c7"
+local_dirty = true
+
+[[repositories]]
+name = "squirrel"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "registry"
+updated_utc = "2026-10-22T02:35:40Z"
+local_mirror = true
+local_commit = "1ca36b6ab2e5725d12079f37da60e68757cac347"
+local_dirty = true
+
+[[repositories]]
+name = "sth-egg-detection"
+visibility = "public"
+default_branch = "main"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-10-22T00:50:45Z"
+local_mirror = false
+
+[[repositories]]
+name = "swarmVine"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "gossip"
+updated_utc = "2026-11-17T02:32:53Z"
+local_mirror = true
+local_commit = "HEAD"
+local_dirty = true
+
+[[repositories]]
+name = "sweetGrass"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "attribution"
+updated_utc = "2026-10-22T02:35:43Z"
+local_mirror = true
+local_commit = "414d57f02d5376b161c7e521fcb3a8d0d10de16d"
+local_dirty = false
+
+[[repositories]]
+name = "the-incredible-machine"
+visibility = "public"
+default_branch = "main"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-10-22T01:01:06Z"
+local_mirror = false
+
+[[repositories]]
+name = "tideGlass"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:32:55Z"
+local_mirror = false
+
+[[repositories]]
+name = "tinymd"
+visibility = "public"
+default_branch = "master"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-10-22T00:40:07Z"
+local_mirror = false
+
+[[repositories]]
+name = "toadStool"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "compute"
+updated_utc = "2026-10-22T02:35:35Z"
+local_mirror = true
+local_commit = "a7995abaf32228ad1a26708eb8fd03f29e9863dc"
+local_dirty = true
+
+[[repositories]]
+name = "tuebor-repo"
+visibility = "public"
+default_branch = "main"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:32:59Z"
+local_mirror = false
+
+[[repositories]]
+name = "wateringHole"
+visibility = "public"
+default_branch = "main"
+language = "HTML"
+ownership = "unclassified"
+updated_utc = "2026-11-18T14:52:43Z"
+local_mirror = true
+local_commit = "f7dcbf2451713fa73e57a27792e0f85803a4077c"
+local_dirty = true
+
+[[repositories]]
+name = "wetSpring"
+visibility = "public"
+default_branch = "main"
+language = "Rust"
+ownership = "unclassified"
+updated_utc = "2026-11-17T02:34:29Z"
+local_mirror = false
+
+[[repositories]]
+name = "whitePaper"
+visibility = "public"
+default_branch = "main"
+language = "HTML"
+ownership = "unclassified"
+updated_utc = "2026-10-25T01:53:05Z"
+local_mirror = true
+local_commit = "a96f667436727e314ca9d88bfe9f06711cb39219"
+local_dirty = true
+
+[[repositories]]
+name = "wireguard-tools"
+visibility = "public"
+default_branch = "master"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-10-11T02:10:37Z"
+local_mirror = false
+
+[[repositories]]
+name = "WisePulse"
+visibility = "public"
+default_branch = "main"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-10-22T00:50:47Z"
+local_mirror = false
+
+[[repositories]]
+name = "zola"
+visibility = "public"
+default_branch = "master"
+language = "unknown"
+ownership = "unclassified"
+updated_utc = "2026-10-11T02:10:34Z"
+local_mirror = false

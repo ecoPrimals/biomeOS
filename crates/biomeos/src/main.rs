@@ -808,7 +808,7 @@ fn init_logging(log_level: &str, verbose: bool) -> Result<()> {
 /// limit at startup. This is safe: we only raise the soft limit up to the hard limit.
 #[cfg(unix)]
 fn raise_fd_limit() {
-    use rustix::process::{Resource, getrlimit, setrlimit, Rlimit};
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
     use tracing::{debug, info, warn};
 
     const TARGET_NOFILE: u64 = 65536;

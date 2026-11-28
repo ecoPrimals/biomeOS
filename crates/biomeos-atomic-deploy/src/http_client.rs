@@ -6,7 +6,6 @@
 //! Provides HTTP/HTTPS via the discovery provider (network delegate): fetching binaries, update checks,
 //! niche deployment (git clone), and remote health checks.
 
-
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use biomeos_core::{TransportEndpoint, send_jsonrpc_request};

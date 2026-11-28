@@ -355,7 +355,7 @@ impl Default for UIAuthConfig {
         Self {
             enabled: false,
             login_page: LoginPageConfig::default(),
-            session_timeout: std::time::Duration::from_secs(60 * 60), // 1 hour
+            session_timeout: std::time::Duration::from_hours(1),
             remember_me: true,
         }
     }

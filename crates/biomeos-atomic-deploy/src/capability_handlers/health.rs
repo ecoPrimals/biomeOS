@@ -6,7 +6,6 @@
 //! Performs health checks on primals via capability-based discovery,
 //! using JSON-RPC health.check over Unix sockets.
 
-
 use anyhow::Result;
 use serde_json::json;
 use std::path::PathBuf;

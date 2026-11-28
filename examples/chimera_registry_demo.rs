@@ -20,7 +20,10 @@ fn main() {
     let definitions_dir = Path::new("chimeras/definitions");
 
     if !definitions_dir.exists() {
-        println!("❌ Chimera definitions directory not found: {definitions_dir:?}");
+        println!(
+            "❌ Chimera definitions directory not found: {}",
+            definitions_dir.display()
+        );
         println!("   Run from biomeOS root directory");
         return;
     }

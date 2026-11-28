@@ -63,7 +63,6 @@ pub(crate) fn connect_abstract(name: &str) -> Result<UnixStream> {
     Ok(UnixStream::from_std(std_stream)?)
 }
 
-
 /// Connect to a Unix socket, perform a BTSP client handshake + Phase 3 negotiate,
 /// then send a JSON-RPC request over the encrypted (or plaintext fallback) channel.
 #[cfg(unix)]
@@ -169,7 +168,6 @@ async fn send_encrypted_jsonrpc(
     Ok(response)
 }
 
-
 /// Minimal HTTP/1.1 POST to `POST /jsonrpc` over a raw `TcpStream`.
 pub(crate) async fn jsonrpc_http(
     host: &str,
@@ -241,7 +239,6 @@ pub(crate) async fn jsonrpc_http(
 
     Ok(response)
 }
-
 
 #[cfg(unix)]
 pub(crate) async fn connect_unix_timed(path: &Path, timeout_dur: Duration) -> Result<UnixStream> {

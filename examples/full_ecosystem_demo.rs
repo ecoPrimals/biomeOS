@@ -130,8 +130,7 @@ fn show_niches() {
                     let name = name_line
                         .split(':')
                         .nth(1)
-                        .map(|s| s.trim().trim_matches('"'))
-                        .unwrap_or("Unknown");
+                        .map_or("Unknown", |s| s.trim().trim_matches('"'));
 
                     let id = path
                         .file_stem()

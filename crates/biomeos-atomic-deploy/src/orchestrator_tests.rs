@@ -260,6 +260,7 @@ fn test_deployment_result_clone() {
     result.tower = Some(vec![make_instance("beardog", 42)]);
 
     let cloned = result.clone();
+    assert_eq!(result.success_count, cloned.success_count);
     assert_eq!(cloned.success_count, 1);
     assert!(cloned.tower.is_some());
 }

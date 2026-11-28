@@ -268,7 +268,7 @@ impl PipelineExecutor {
             let tx = senders[i + 1].clone();
             let exec = executor.clone();
             let stats = stats_map.clone();
-            let nid = node_id.clone();
+            let nid = node_id;
             let is_source = i == 0;
 
             let handle = tokio::spawn(async move {

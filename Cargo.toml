@@ -33,6 +33,12 @@ use_self = "allow"                 # Type::Method vs Self::Method is a style pre
 unnecessary_wraps = "allow"        # Some Result wraps needed for trait conformance
 items_after_statements = "allow"   # Const/type items near their usage is intentional
 unused_async = "allow"             # Async trait methods may not await yet
+# Rust 1.100 split these migration/style checks out of existing lint groups.
+# Keep the established workspace baseline stable while new code remains strict.
+unused_async_trait_impl = "allow"  # Trait-generated async signatures cannot be changed locally
+assert_is_empty = "allow"          # Existing tests use assert!(collection.is_empty())
+duration_suboptimal_units = "allow" # Existing config tests mirror serialized second values
+manual_assert_eq = "allow"         # Existing tests intentionally assert richer predicates
 
 [workspace]
 resolver = "2"
@@ -65,6 +71,7 @@ members = [
     "crates/biomeos-genome-factory",
     "crates/biomeos-pseudospore",  # pseudoSpore envelope validation (NC-1.4)
     "crates/gaia-ide",  # Gaia IDE — sovereign agentic editor (Monaco + Ollama + Forgejo)
+    "crates/biomeos-key-librarian",  # Blind capability broker and custody intake
 ]
 exclude = [
     "tools",    # Standalone workspace for dev/integration tools
@@ -74,7 +81,7 @@ exclude = [
 [workspace.package]
 version = "4.57.0"
 edition = "2024"
-rust-version = "1.87"
+rust-version = "1.93"
 authors = ["biomeOS Team"]
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/ecoPrimals/biomeOS"
@@ -85,9 +92,6 @@ keywords = ["biomeos", "distributed", "sovereignty", "primals"]
 categories = ["os", "distributed-systems", "virtualization"]
 
 [workspace.dependencies]
-# Canonical ecosystem types from cellMembrane
-cellmembrane-types = { path = "../gardens/cellMembrane/crates/cellmembrane-types" }
-
 # Core dependencies
 tokio = { version = "1.0", default-features = false, features = ["rt-multi-thread", "macros", "sync", "time"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -119,6 +123,8 @@ dashmap = "6"
 
 # Networking
 hyper = { version = "1.0", default-features = false, features = ["client", "server", "http1"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+keyring = { version = "3.6", default-features = false, features = ["apple-native", "linux-native", "windows-native"] }
 
 # Testing
 temp-env = { version = "0.3", features = ["async_closure"] }
@@ -155,6 +161,7 @@ url = { version = "2.5", features = ["serde"] }
 semver = { version = "1.0", features = ["serde"] }
 
 # OS interfaces
+fs2 = "0.4"
 rustix = "1"
 which = "8"
 flate2 = { version = "1.0", default-features = false, features = ["rust_backend"] }
@@ -192,6 +199,9 @@ documentation.workspace = true
 description.workspace = true
 keywords.workspace = true
 categories.workspace = true
+
+[lints]
+workspace = true
 
 [lib]
 doc = false

@@ -38,20 +38,20 @@ impl GenomeBin {
             match compressed.decompress() {
                 Ok(_) => {
                     // decompress() already verifies the checksum internally
+                    tracing::debug!("✅ {} binary verified", arch_name);
                     results.insert(
-                        arch_name.clone(),
+                        arch_name,
                         VerifyResult {
                             expected: hex::encode(compressed.checksum),
                             actual: hex::encode(compressed.checksum),
                             valid: true,
                         },
                     );
-                    tracing::debug!("✅ {} binary verified", arch_name);
                 }
                 Err(e) => {
                     tracing::error!("❌ {} binary verification failed: {}", arch_name, e);
                     results.insert(
-                        arch_name.clone(),
+                        arch_name,
                         VerifyResult {
                             expected: hex::encode(compressed.checksum),
                             actual: "FAILED".to_string(),

@@ -58,6 +58,10 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the example intentionally presents the integration flow in one sequence"
+)]
 async fn run_real_lab_test(benchscale_path: &PathBuf) -> Result<()> {
     info!("\n📋 Step 1: Create benchScale lab");
     info!("================================");
@@ -96,7 +100,8 @@ async fn run_real_lab_test(benchscale_path: &PathBuf) -> Result<()> {
     // Create lab
     info!("Creating lab '{}' from topology...", lab_name);
     let create_output = Command::new(&benchscale_bin)
-        .args(["create", lab_name, topology_path.to_str().unwrap()])
+        .args(["create", lab_name])
+        .arg(&topology_path)
         .output()?;
 
     if !create_output.status.success() {
@@ -262,6 +267,5 @@ fn check_docker_available() -> bool {
     Command::new("docker")
         .args(["ps"])
         .output()
-        .map(|output| output.status.success())
-        .unwrap_or(false)
+        .is_ok_and(|output| output.status.success())
 }

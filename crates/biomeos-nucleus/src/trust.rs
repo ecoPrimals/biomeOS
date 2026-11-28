@@ -101,6 +101,7 @@ impl TrustLayerImpl {
     /// Discover the security provider Unix socket via [`discover_capability_socket`](biomeos_types::capability_discovery::discover_capability_socket) (`encryption` capability).
     #[expect(
         clippy::unused_async,
+        clippy::unused_async_trait_impl,
         reason = "mirrors IdentityLayerImpl::new — stable async constructor surface"
     )]
     async fn discover_security_provider() -> Result<String> {

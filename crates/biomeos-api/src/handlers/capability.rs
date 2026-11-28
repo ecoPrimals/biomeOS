@@ -256,7 +256,7 @@ fn get_standalone_capabilities(filter: Option<&str>) -> Vec<CapabilityInfo> {
 
             let provider = CapabilityProvider {
                 primal_id: file_name.trim_end_matches(".sock").to_string(),
-                primal_name: primal_name.clone(),
+                primal_name,
                 endpoint,
                 health: "unknown".to_string(),
                 trust_level: Some(1),

@@ -45,7 +45,7 @@ impl Default for DataAtRestConfig {
         Self {
             enabled: false,
             algorithm: EncryptionAlgorithm::AES256GCM,
-            key_rotation_interval: Duration::from_secs(30 * 24 * 60 * 60), // 30 days
+            key_rotation_interval: Duration::from_hours(720),
         }
     }
 }

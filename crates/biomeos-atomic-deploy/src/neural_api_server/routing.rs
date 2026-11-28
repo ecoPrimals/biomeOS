@@ -259,17 +259,13 @@ impl NeuralApiServer {
             Route::CompositionHealth => {
                 dispatch(self.lifecycle_handler.composition_health(params).await, id)
             }
-            Route::NestHealth => {
-                dispatch(self.lifecycle_handler.nest_atomic_health().await, id)
-            }
-            Route::NestCapabilities => {
-                dispatch(
-                    self.lifecycle_handler
-                        .nest_atomic_capabilities(&self.translation_registry)
-                        .await,
-                    id,
-                )
-            }
+            Route::NestHealth => dispatch(self.lifecycle_handler.nest_atomic_health().await, id),
+            Route::NestCapabilities => dispatch(
+                self.lifecycle_handler
+                    .nest_atomic_capabilities(&self.translation_registry)
+                    .await,
+                id,
+            ),
             // Protocol
             Route::ProtocolStatus => dispatch(self.protocol_handler.status().await, id),
             Route::ProtocolEscalate => dispatch(self.protocol_handler.escalate(params).await, id),
@@ -448,10 +444,7 @@ impl NeuralApiServer {
             }
             // Composition orchestrate — sequence prerequisite compositions then execute target
             Route::CompositionOrchestrate => {
-                dispatch(
-                    self.orchestrate_composition(params).await,
-                    id,
-                )
+                dispatch(self.orchestrate_composition(params).await, id)
             }
             // Composition boot_order — cellMembrane-authoritative startup ordering
             Route::CompositionBootOrder => dispatch(
@@ -459,9 +452,7 @@ impl NeuralApiServer {
                 id,
             ),
             // deploy.result — emit deployment outcome to gossip mesh (Phase 1 fleet signaling)
-            Route::DeployResultEmit => {
-                dispatch(self.handle_deploy_result_emit(params).await, id)
-            }
+            Route::DeployResultEmit => dispatch(self.handle_deploy_result_emit(params).await, id),
             // Composition deploy (alias for graph.execute — primalSpring contract)
             Route::CompositionDeploy => dispatch(self.graph_handler.execute(params).await, id),
             // Composition deploy shadow (dry-run validation)
@@ -679,7 +670,6 @@ impl NeuralApiServer {
     pub async fn handle_request_json(&self, request_line: &str) -> Value {
         self.handle_request(request_line).await.into_response()
     }
-
 }
 
 #[cfg(test)]

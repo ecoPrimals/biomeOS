@@ -309,9 +309,8 @@ pub async fn handle_health(
             tokio::time::sleep(std::time::Duration::from_secs(interval)).await;
             println!("\n{}", "─".repeat(80));
         }
-    } else {
-        perform_health_check(&manager, service.as_deref(), detailed).await?;
     }
+    perform_health_check(&manager, service.as_deref(), detailed).await?;
 
     Ok(())
 }
@@ -334,9 +333,8 @@ async fn handle_graph_health_check(
             tokio::time::sleep(std::time::Duration::from_secs(interval)).await;
             println!("\n{}", "─".repeat(80));
         }
-    } else {
-        perform_graph_health_check(&niche)?;
     }
+    perform_graph_health_check(&niche)?;
 
     Ok(())
 }

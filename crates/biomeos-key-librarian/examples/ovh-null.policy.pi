@@ -1,0 +1,24 @@
+# gaia-capability-policy/v1
+schema = "gaia.capability-policy/v1"
+
+[[handles]]
+handle = "ovh-canary"
+state = "null"
+principals = []
+operations = [
+  "ovh.vps.read",
+  "ovh.vps.plan",
+]
+
+[handles.provider]
+host = "eu.api.ovh.com"
+methods = ["GET"]
+paths = ["/1.0/vps"]
+
+[handles.approvals]
+required = false
+
+[handles.budget]
+max_spend_usd = 40
+allowed_regions = ["gra"]
+allowed_sizes = ["vps-essential"]

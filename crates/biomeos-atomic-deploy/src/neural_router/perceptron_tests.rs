@@ -25,9 +25,9 @@ fn feature_dim_is_36() {
 fn build_features_sets_onehot() {
     let f = DispatchFeatures::build(5, None, 0.3);
     assert!((f.values[5] - 1.0).abs() < f32::EPSILON);
-    for i in 0..32 {
+    for (i, value) in f.values.iter().enumerate().take(32) {
         if i != 5 {
-            assert!(f.values[i].abs() < f32::EPSILON, "slot {i} should be 0");
+            assert!(value.abs() < f32::EPSILON, "slot {i} should be 0");
         }
     }
     assert!((f.values[35] - 0.3).abs() < f32::EPSILON, "gate_load");
@@ -99,7 +99,7 @@ fn shadow_compare_tracks_disagreement() {
     let dispatcher = PerceptronDispatcher::shadow_default();
 
     let same = DispatchFeatures::build(0, None, 0.0);
-    dispatcher.shadow_compare(0, &[same.clone(), same.clone()], "test.cap");
+    dispatcher.shadow_compare(0, &[same.clone(), same], "test.cap");
     let (total, disagree) = dispatcher.shadow_stats();
     assert_eq!(total, 1);
     assert_eq!(disagree, 0, "identical features → agreement");
