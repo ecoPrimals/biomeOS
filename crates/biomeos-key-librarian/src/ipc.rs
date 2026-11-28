@@ -6,13 +6,17 @@
 //! cannot be mistaken for a future response.
 
 use std::io;
+use std::net::SocketAddr;
 #[cfg(unix)]
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use thiserror::Error;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::timeout;
 
 use crate::custodian::{CustodianHandler, IdentityVerifier};
@@ -31,6 +35,7 @@ pub enum LocalEndpoint {
     Unix(PathBuf),
     #[cfg(windows)]
     NamedPipe(String),
+    Tcp(SocketAddr),
 }
 
 /// Limits applied independently to connection setup and the complete exchange.
@@ -63,6 +68,9 @@ impl IpcConfig {
                     || name.len() <= r"\\.\pipe\".len()
                     || name.contains('/')
         ) {
+            return Err(IpcError::InvalidConfiguration);
+        }
+        if matches!(&self.endpoint, LocalEndpoint::Tcp(address) if !address.ip().is_loopback()) {
             return Err(IpcError::InvalidConfiguration);
         }
         Ok(())
@@ -109,14 +117,14 @@ impl LocalJsonRpcTransport {
         }
         frame.push(b'\n');
 
-        let stream = timeout(self.config.connect_timeout, connect(&self.config.endpoint))
+        let mut stream = timeout(self.config.connect_timeout, connect(&self.config.endpoint))
             .await
             .map_err(|_| IpcError::Timeout)?
             .map_err(|_| IpcError::Unavailable)?;
 
         let response = timeout(
             self.config.request_timeout,
-            exchange(&stream, &frame, self.config.max_response_bytes),
+            exchange(&mut stream, &frame, self.config.max_response_bytes),
         )
         .await
         .map_err(|_| IpcError::Timeout)??;
@@ -258,81 +266,139 @@ fn next_request_id() -> Result<u64, IpcError> {
     }
 }
 
-#[cfg(unix)]
-type PlatformStream = tokio::net::UnixStream;
-#[cfg(windows)]
-type PlatformStream = tokio::net::windows::named_pipe::NamedPipeClient;
+enum PlatformStream {
+    Tcp(tokio::net::TcpStream),
+    #[cfg(unix)]
+    Unix(tokio::net::UnixStream),
+    #[cfg(windows)]
+    NamedPipe(tokio::net::windows::named_pipe::NamedPipeClient),
+}
 
 #[cfg(unix)]
 async fn connect(endpoint: &LocalEndpoint) -> io::Result<PlatformStream> {
-    let LocalEndpoint::Unix(path) = endpoint;
-    tokio::net::UnixStream::connect(path).await
+    match endpoint {
+        LocalEndpoint::Unix(path) => tokio::net::UnixStream::connect(path)
+            .await
+            .map(PlatformStream::Unix),
+        LocalEndpoint::Tcp(address) => tokio::net::TcpStream::connect(address)
+            .await
+            .map(PlatformStream::Tcp),
+    }
 }
 
 #[cfg(windows)]
 async fn connect(endpoint: &LocalEndpoint) -> io::Result<PlatformStream> {
     use tokio::net::windows::named_pipe::ClientOptions;
 
-    let LocalEndpoint::NamedPipe(name) = endpoint;
-    ClientOptions::new().open(name)
+    match endpoint {
+        LocalEndpoint::NamedPipe(name) => ClientOptions::new()
+            .open(name)
+            .map(PlatformStream::NamedPipe),
+        LocalEndpoint::Tcp(address) => tokio::net::TcpStream::connect(address)
+            .await
+            .map(PlatformStream::Tcp),
+    }
 }
 
 async fn exchange(
-    stream: &PlatformStream,
+    stream: &mut PlatformStream,
     request: &[u8],
     max_response_bytes: usize,
 ) -> Result<Vec<u8>, IpcError> {
-    write_all(stream, request).await?;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    stream
+        .write_all(request)
+        .await
+        .map_err(|_| IpcError::Unavailable)?;
 
     let mut response = Vec::with_capacity(max_response_bytes.min(8192));
     let mut chunk = [0_u8; 4096];
     loop {
-        stream.readable().await.map_err(|_| IpcError::Unavailable)?;
-        match stream.try_read(&mut chunk) {
-            Ok(0) => return Err(IpcError::InvalidResponse),
-            Ok(read) => {
-                if let Some(newline) = chunk[..read].iter().position(|byte| *byte == b'\n') {
-                    if chunk[newline + 1..read]
-                        .iter()
-                        .any(|byte| !byte.is_ascii_whitespace())
-                    {
-                        return Err(IpcError::InvalidResponse);
-                    }
-                    if response.len().saturating_add(newline) > max_response_bytes {
-                        return Err(IpcError::ResponseTooLarge);
-                    }
-                    response.extend_from_slice(&chunk[..newline]);
-                    if response.last() == Some(&b'\r') {
-                        response.pop();
-                    }
-                    return if response.is_empty() {
-                        Err(IpcError::InvalidResponse)
-                    } else {
-                        Ok(response)
-                    };
-                }
-                if response.len().saturating_add(read) > max_response_bytes {
-                    return Err(IpcError::ResponseTooLarge);
-                }
-                response.extend_from_slice(&chunk[..read]);
+        let read = stream
+            .read(&mut chunk)
+            .await
+            .map_err(|_| IpcError::Unavailable)?;
+        if read == 0 {
+            return Err(IpcError::InvalidResponse);
+        }
+        if let Some(newline) = chunk[..read].iter().position(|byte| *byte == b'\n') {
+            if chunk[newline + 1..read]
+                .iter()
+                .any(|byte| !byte.is_ascii_whitespace())
+            {
+                return Err(IpcError::InvalidResponse);
             }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-            Err(_) => return Err(IpcError::Unavailable),
+            if response.len().saturating_add(newline) > max_response_bytes {
+                return Err(IpcError::ResponseTooLarge);
+            }
+            response.extend_from_slice(&chunk[..newline]);
+            if response.last() == Some(&b'\r') {
+                response.pop();
+            }
+            return if response.is_empty() {
+                Err(IpcError::InvalidResponse)
+            } else {
+                Ok(response)
+            };
+        }
+        if response.len().saturating_add(read) > max_response_bytes {
+            return Err(IpcError::ResponseTooLarge);
+        }
+        response.extend_from_slice(&chunk[..read]);
+    }
+}
+
+impl AsyncRead for PlatformStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Tcp(stream) => Pin::new(stream).poll_read(context, buffer),
+            #[cfg(unix)]
+            Self::Unix(stream) => Pin::new(stream).poll_read(context, buffer),
+            #[cfg(windows)]
+            Self::NamedPipe(stream) => Pin::new(stream).poll_read(context, buffer),
         }
     }
 }
 
-async fn write_all(stream: &PlatformStream, mut bytes: &[u8]) -> Result<(), IpcError> {
-    while !bytes.is_empty() {
-        stream.writable().await.map_err(|_| IpcError::Unavailable)?;
-        match stream.try_write(bytes) {
-            Ok(0) => return Err(IpcError::Unavailable),
-            Ok(written) => bytes = &bytes[written..],
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-            Err(_) => return Err(IpcError::Unavailable),
+impl AsyncWrite for PlatformStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match &mut *self {
+            Self::Tcp(stream) => Pin::new(stream).poll_write(context, buffer),
+            #[cfg(unix)]
+            Self::Unix(stream) => Pin::new(stream).poll_write(context, buffer),
+            #[cfg(windows)]
+            Self::NamedPipe(stream) => Pin::new(stream).poll_write(context, buffer),
         }
     }
-    Ok(())
+
+    fn poll_flush(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Tcp(stream) => Pin::new(stream).poll_flush(context),
+            #[cfg(unix)]
+            Self::Unix(stream) => Pin::new(stream).poll_flush(context),
+            #[cfg(windows)]
+            Self::NamedPipe(stream) => Pin::new(stream).poll_flush(context),
+        }
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Tcp(stream) => Pin::new(stream).poll_shutdown(context),
+            #[cfg(unix)]
+            Self::Unix(stream) => Pin::new(stream).poll_shutdown(context),
+            #[cfg(windows)]
+            Self::NamedPipe(stream) => Pin::new(stream).poll_shutdown(context),
+        }
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -349,7 +415,8 @@ mod tests {
 
     #[tokio::test]
     async fn response_cap_is_enforced_before_parsing() {
-        let (mut client, server) = UnixStream::pair().expect("socket pair");
+        let (client, server) = UnixStream::pair().expect("socket pair");
+        let mut client = PlatformStream::Unix(client);
         let server_task = tokio::spawn(async move {
             server.writable().await.expect("writable");
             let _ = server.try_write(b"12345\n");
@@ -363,7 +430,8 @@ mod tests {
 
     #[tokio::test]
     async fn trailing_frame_is_rejected() {
-        let (mut client, server) = UnixStream::pair().expect("socket pair");
+        let (client, server) = UnixStream::pair().expect("socket pair");
+        let mut client = PlatformStream::Unix(client);
         let server_task = tokio::spawn(async move {
             server.writable().await.expect("writable");
             let _ = server.try_write(b"{}\n{\"second\":true}\n");

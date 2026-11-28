@@ -189,7 +189,7 @@ where
                 Decision::Allow,
                 None,
             ) {
-                Ok(_) => rpc_result(id, Value::Null),
+                Ok(_) => rpc_result(id, serde_json::json!({ "imported": true })),
                 Err(_) => rpc_error(id, INTERNAL_ERROR, "audit operation failed"),
             }
         } else {

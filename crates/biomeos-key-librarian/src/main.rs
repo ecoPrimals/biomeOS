@@ -255,7 +255,7 @@ fn print_provider_response(response: &biomeos_key_librarian::custody::ProviderRe
 
 fn local_transport(endpoint: &str) -> Result<LocalJsonRpcTransport, Box<dyn std::error::Error>> {
     LocalJsonRpcTransport::new(IpcConfig {
-        endpoint: local_endpoint(endpoint),
+        endpoint: local_endpoint(endpoint)?,
         connect_timeout: std::time::Duration::from_secs(5),
         request_timeout: std::time::Duration::from_secs(60),
         max_request_bytes: 128 * 1024,
@@ -264,14 +264,24 @@ fn local_transport(endpoint: &str) -> Result<LocalJsonRpcTransport, Box<dyn std:
     .map_err(Into::into)
 }
 
-#[cfg(windows)]
-fn local_endpoint(endpoint: &str) -> LocalEndpoint {
-    LocalEndpoint::NamedPipe(endpoint.to_owned())
-}
-
-#[cfg(unix)]
-fn local_endpoint(endpoint: &str) -> LocalEndpoint {
-    LocalEndpoint::Unix(PathBuf::from(endpoint))
+fn local_endpoint(endpoint: &str) -> Result<LocalEndpoint, &'static str> {
+    if let Some(address) = endpoint.strip_prefix("tcp://") {
+        let address = address
+            .parse::<SocketAddr>()
+            .map_err(|_| "invalid loopback TCP endpoint")?;
+        if !address.ip().is_loopback() {
+            return Err("TCP endpoint must be loopback");
+        }
+        return Ok(LocalEndpoint::Tcp(address));
+    }
+    #[cfg(windows)]
+    {
+        Ok(LocalEndpoint::NamedPipe(endpoint.to_owned()))
+    }
+    #[cfg(unix)]
+    {
+        Ok(LocalEndpoint::Unix(PathBuf::from(endpoint)))
+    }
 }
 
 async fn run_custodian<C, V>(
@@ -328,5 +338,12 @@ mod tests {
     fn serve_address_must_be_loopback() {
         assert!(refuse_non_loopback(IpAddr::from([127, 0, 0, 1])).is_ok());
         assert!(refuse_non_loopback(IpAddr::from([0, 0, 0, 0])).is_err());
+    }
+
+    #[test]
+    fn bear_dog_tcp_transport_is_loopback_only() {
+        assert!(local_endpoint("tcp://127.0.0.1:9200").is_ok());
+        assert!(local_endpoint("tcp://0.0.0.0:9200").is_err());
+        assert!(local_endpoint("tcp://192.0.2.1:9200").is_err());
     }
 }
