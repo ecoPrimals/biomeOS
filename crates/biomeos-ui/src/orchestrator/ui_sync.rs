@@ -83,10 +83,8 @@ impl UISync {
                     warn!("⚠️ Failed to update UI: {}", e);
                 }
             }
-            Ok(())
-        } else {
-            Ok(())
         }
+        Ok(())
     }
 
     /// Initialize UI state
