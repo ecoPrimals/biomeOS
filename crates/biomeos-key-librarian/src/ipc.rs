@@ -402,6 +402,10 @@ impl AsyncWrite for PlatformStream {
 }
 
 #[cfg(all(test, unix))]
+#[expect(
+    clippy::expect_used,
+    reason = "test setup failures must abort the test"
+)]
 mod tests {
     use super::*;
     use tokio::net::UnixStream;
