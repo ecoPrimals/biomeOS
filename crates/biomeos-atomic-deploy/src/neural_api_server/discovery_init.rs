@@ -493,9 +493,9 @@ impl NeuralApiServer {
             }
 
             let sample_method = toml_methods.first().cloned().unwrap_or_default();
-            let needs_update = reg.get_translation(&sample_method).map_or(true, |t| {
-                t.socket.is_empty() || t.socket != *socket_str
-            });
+            let needs_update = reg
+                .get_translation(&sample_method)
+                .map_or(true, |t| t.socket.is_empty() || t.socket != *socket_str);
 
             if !needs_update {
                 continue;

@@ -57,7 +57,10 @@ pub async fn discover_services() -> ServiceRegistry {
         primals,
     };
 
-    info!("Discovery complete: {} services found", registry.primals.len());
+    info!(
+        "Discovery complete: {} services found",
+        registry.primals.len()
+    );
     registry
 }
 

@@ -23,9 +23,7 @@ impl NeuralApiServer {
         use anyhow::Context;
 
         let params = params.as_ref().context("Missing parameters")?;
-        let composition = params["composition"]
-            .as_str()
-            .unwrap_or("unknown");
+        let composition = params["composition"].as_str().unwrap_or("unknown");
         let success = params["success"].as_bool().unwrap_or(true);
         let error = params["error"].as_str();
 
@@ -103,7 +101,10 @@ impl NeuralApiServer {
                 continue;
             }
 
-            let result = self.lifecycle_handler.composition_start(&step_params).await?;
+            let result = self
+                .lifecycle_handler
+                .composition_start(&step_params)
+                .await?;
             let ready = result.get("ready").and_then(|r| r.as_bool()) == Some(true);
 
             if ready {
@@ -131,13 +132,8 @@ impl NeuralApiServer {
                             "error": e.to_string(),
                         }));
                         let error_msg = format!("Composition '{composition}' failed: {e}");
-                        self.emit_deploy_result(
-                            target,
-                            &deployed_tiers,
-                            false,
-                            Some(&error_msg),
-                        )
-                        .await;
+                        self.emit_deploy_result(target, &deployed_tiers, false, Some(&error_msg))
+                            .await;
                         return Ok(json!({
                             "target": target,
                             "completed": false,
@@ -152,8 +148,7 @@ impl NeuralApiServer {
                     "action": "blocked",
                     "blocked_by": result.get("blocked_by"),
                 }));
-                let error_msg =
-                    format!("Composition '{composition}' blocked by prerequisites");
+                let error_msg = format!("Composition '{composition}' blocked by prerequisites");
                 self.emit_deploy_result(target, &deployed_tiers, false, Some(&error_msg))
                     .await;
                 return Ok(json!({
@@ -220,7 +215,10 @@ impl NeuralApiServer {
             "ttl_secs": 300,
         });
 
-        match registry.call_capability("gossip.advertise", advertise_params).await {
+        match registry
+            .call_capability("gossip.advertise", advertise_params)
+            .await
+        {
             Ok(v) => json!({ "status": "advertised", "result": v }),
             Err(e) => {
                 tracing::debug!("Gossip advertise best-effort failed: {e}");
@@ -233,11 +231,7 @@ impl NeuralApiServer {
     ///
     /// Calls `composition.validate` which routes to primalSpring for
     /// cross-primal IPC verification after deployment.
-    async fn verify_composition_in_mesh(
-        &self,
-        target: &str,
-        deployed_tiers: &[&str],
-    ) -> Value {
+    async fn verify_composition_in_mesh(&self, target: &str, deployed_tiers: &[&str]) -> Value {
         let registry = self.translation_registry.read().await;
 
         if !registry.has_capability("composition.validate") {
@@ -251,7 +245,10 @@ impl NeuralApiServer {
             "mode": "post_deploy",
         });
 
-        match registry.call_capability("composition.validate", validate_params).await {
+        match registry
+            .call_capability("composition.validate", validate_params)
+            .await
+        {
             Ok(v) => json!({ "status": "verified", "result": v }),
             Err(e) => {
                 tracing::debug!("Composition verify best-effort failed: {e}");
@@ -300,7 +297,10 @@ impl NeuralApiServer {
             "ttl_secs": 600,
         });
 
-        match registry.call_capability("gossip.advertise", advertise_params).await {
+        match registry
+            .call_capability("gossip.advertise", advertise_params)
+            .await
+        {
             Ok(v) => {
                 tracing::info!(
                     gate = %gate_id,

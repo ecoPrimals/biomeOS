@@ -27,10 +27,7 @@ fn allowed_roots() -> Vec<PathBuf> {
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("."));
 
-    vec![
-        home.join("Development"),
-        home.join("Documents"),
-    ]
+    vec![home.join("Development"), home.join("Documents")]
 }
 
 /// Check if a path is within allowed roots (prevent directory traversal)
@@ -62,9 +59,13 @@ pub async fn read_file(
 
     if !is_safe_path(&path) {
         warn!("Blocked read attempt: {}", params.path);
-        return (StatusCode::FORBIDDEN, Json(serde_json::json!({
-            "error": "Path not within allowed directories"
-        }))).into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": "Path not within allowed directories"
+            })),
+        )
+            .into_response();
     }
 
     match tokio::fs::read_to_string(&path).await {
@@ -73,10 +74,15 @@ pub async fn read_file(
             "content": content,
             "lines": content.lines().count(),
             "size": content.len(),
-        })).into_response(),
-        Err(e) => (StatusCode::NOT_FOUND, Json(serde_json::json!({
-            "error": format!("Cannot read {}: {}", params.path, e)
-        }))).into_response(),
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "error": format!("Cannot read {}: {}", params.path, e)
+            })),
+        )
+            .into_response(),
     }
 }
 
@@ -98,17 +104,25 @@ pub async fn write_file(
 
     if !is_safe_path(&path) {
         warn!("Blocked write attempt: {}", req.path);
-        return (StatusCode::FORBIDDEN, Json(serde_json::json!({
-            "error": "Path not within allowed directories"
-        }))).into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": "Path not within allowed directories"
+            })),
+        )
+            .into_response();
     }
 
     // Ensure parent directory exists
     if let Some(parent) = path.parent() {
         if let Err(e) = tokio::fs::create_dir_all(parent).await {
-            return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({
-                "error": format!("Cannot create directory: {e}")
-            }))).into_response();
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({
+                    "error": format!("Cannot create directory: {e}")
+                })),
+            )
+                .into_response();
         }
     }
 
@@ -117,10 +131,15 @@ pub async fn write_file(
             "path": req.path,
             "written": req.content.len(),
             "ok": true,
-        })).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({
-            "error": format!("Cannot write {}: {}", req.path, e)
-        }))).into_response(),
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "error": format!("Cannot write {}: {}", req.path, e)
+            })),
+        )
+            .into_response(),
     }
 }
 
@@ -152,18 +171,26 @@ pub async fn list_dir(
 
     if !is_safe_path(&path) {
         warn!("Blocked list attempt: {}", params.path);
-        return (StatusCode::FORBIDDEN, Json(serde_json::json!({
-            "error": "Path not within allowed directories"
-        }))).into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": "Path not within allowed directories"
+            })),
+        )
+            .into_response();
     }
 
     let mut entries = Vec::new();
     let mut dir = match tokio::fs::read_dir(&path).await {
         Ok(d) => d,
         Err(e) => {
-            return (StatusCode::NOT_FOUND, Json(serde_json::json!({
-                "error": format!("Cannot read directory: {e}")
-            }))).into_response();
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({
+                    "error": format!("Cannot read directory: {e}")
+                })),
+            )
+                .into_response();
         }
     };
 
@@ -175,7 +202,9 @@ pub async fn list_dir(
         }
         let meta = entry.metadata().await.unwrap_or_else(|_| {
             // Fallback — shouldn't happen but satisfy the type
-            std::fs::metadata(entry.path()).unwrap_or_else(|_| std::fs::metadata(".").unwrap_or_else(|e| panic!("Cannot stat '.': {e}")))
+            std::fs::metadata(entry.path()).unwrap_or_else(|_| {
+                std::fs::metadata(".").unwrap_or_else(|e| panic!("Cannot stat '.': {e}"))
+            })
         });
         entries.push(FileEntry {
             path: entry.path().display().to_string(),
@@ -186,12 +215,15 @@ pub async fn list_dir(
     }
 
     entries.sort_by(|a, b| {
-        b.is_dir.cmp(&a.is_dir).then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
 
     Json(serde_json::json!({
         "path": params.path,
         "entries": entries,
         "count": entries.len(),
-    })).into_response()
+    }))
+    .into_response()
 }

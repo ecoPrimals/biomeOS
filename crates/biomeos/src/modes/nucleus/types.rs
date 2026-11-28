@@ -67,9 +67,12 @@ impl NucleusMode {
     pub(crate) fn bootstrap_launch_order(self) -> Vec<&'static str> {
         match self {
             NucleusMode::Tower => vec![BEARDOG, SONGBIRD, SKUNKBAT, SWARMVINE],
-            NucleusMode::Node => vec![BEARDOG, SONGBIRD, SKUNKBAT, SWARMVINE, TOADSTOOL, CORALREEF, BARRACUDA],
+            NucleusMode::Node => vec![
+                BEARDOG, SONGBIRD, SKUNKBAT, SWARMVINE, TOADSTOOL, CORALREEF, BARRACUDA,
+            ],
             NucleusMode::Nest => vec![
-                BEARDOG, SONGBIRD, SKUNKBAT, SWARMVINE, NESTGATE, RHIZOCRYPT, LOAMSPINE, SWEETGRASS, SQUIRREL,
+                BEARDOG, SONGBIRD, SKUNKBAT, SWARMVINE, NESTGATE, RHIZOCRYPT, LOAMSPINE,
+                SWEETGRASS, SQUIRREL,
             ],
             NucleusMode::Core => vec![BEARDOG, SONGBIRD, SWARMVINE, NESTGATE, TOADSTOOL, SQUIRREL],
             NucleusMode::Full => vec![

@@ -20,7 +20,9 @@ async fn test_capability_discovery_no_primals() {
     // Category capabilities (secure_http) use fallback composite discovery which
     // returns Ok even when no primals are found (graceful degradation).
     // Use a non-category capability to test the error path.
-    let result = router.discover_capability("nonexistent.capability.xyz").await;
+    let result = router
+        .discover_capability("nonexistent.capability.xyz")
+        .await;
 
     assert!(result.is_err());
 }

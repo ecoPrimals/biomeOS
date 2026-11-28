@@ -25,9 +25,7 @@
 //! - `nest.capabilities` — list all available nest capabilities + translations
 
 use anyhow::Result;
-use biomeos_types::primal_names::{
-    BEARDOG, LOAMSPINE, NESTGATE, RHIZOCRYPT, SONGBIRD, SWEETGRASS,
-};
+use biomeos_types::primal_names::{BEARDOG, LOAMSPINE, NESTGATE, RHIZOCRYPT, SONGBIRD, SWEETGRASS};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio::sync::RwLock;

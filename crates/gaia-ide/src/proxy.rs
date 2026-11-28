@@ -87,7 +87,11 @@ pub async fn openai_compat_proxy(
 
     // Ollama serves OpenAI-compatible at /v1/*
     let target = format!("{ollama_url}/v1/{path}");
-    let query = req.uri().query().map(|q| format!("?{q}")).unwrap_or_default();
+    let query = req
+        .uri()
+        .query()
+        .map(|q| format!("?{q}"))
+        .unwrap_or_default();
     let target_with_query = format!("{target}{query}");
     tracing::info!("🧠 OpenAI intercept: /v1/{path} → {target_with_query}");
     proxy_request(&target_with_query, req).await
@@ -112,7 +116,11 @@ pub async fn spine_rss_proxy(
     };
 
     let target = format!("{forge_url}/{path}");
-    let query = req.uri().query().map(|q| format!("?{q}")).unwrap_or_default();
+    let query = req
+        .uri()
+        .query()
+        .map(|q| format!("?{q}"))
+        .unwrap_or_default();
     let target_with_query = format!("{target}{query}");
     tracing::info!("📡 RSS spine: /spine/rss/{path} → {target_with_query}");
     proxy_request(&target_with_query, req).await
@@ -138,11 +146,7 @@ async fn proxy_request(target_url: &str, original: Request<Body>) -> Response {
         Ok(s) => s,
         Err(e) => {
             warn!("Failed to connect to {addr}: {e}");
-            return (
-                StatusCode::BAD_GATEWAY,
-                format!("Cannot reach {addr}: {e}"),
-            )
-                .into_response();
+            return (StatusCode::BAD_GATEWAY, format!("Cannot reach {addr}: {e}")).into_response();
         }
     };
 
@@ -183,7 +187,10 @@ async fn proxy_request(target_url: &str, original: Request<Body>) -> Response {
     let proxy_req = match proxy_req.body(original.into_body()) {
         Ok(r) => r,
         Err(e) => {
-            return (StatusCode::INTERNAL_SERVER_ERROR, format!("Request build error: {e}"))
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Request build error: {e}"),
+            )
                 .into_response();
         }
     };
@@ -196,7 +203,8 @@ async fn proxy_request(target_url: &str, original: Request<Body>) -> Response {
             // Add CORS headers
             response.headers_mut().insert(
                 header::ACCESS_CONTROL_ALLOW_ORIGIN,
-                "*".parse().unwrap_or_else(|_| axum::http::HeaderValue::from_static("*")),
+                "*".parse()
+                    .unwrap_or_else(|_| axum::http::HeaderValue::from_static("*")),
             );
             response
         }

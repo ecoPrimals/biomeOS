@@ -135,10 +135,7 @@ pub fn load_from_registry_toml(
                 .map_or_else(
                     || {
                         if entry.provider.is_empty() {
-                            domain_providers
-                                .get(domain.as_str())
-                                .copied()
-                                .unwrap_or("")
+                            domain_providers.get(domain.as_str()).copied().unwrap_or("")
                         } else {
                             entry.provider.as_str()
                         }

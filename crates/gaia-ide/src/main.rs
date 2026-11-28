@@ -40,9 +40,9 @@
     )
 )]
 
-mod proxy;
 mod discovery;
 mod filesystem;
+mod proxy;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -105,8 +105,14 @@ async fn async_main() {
 
     // Discover services on the LAN
     let services = Arc::new(discovery::discover_services().await);
-    info!("Forge: {}", services.forge_url.as_deref().unwrap_or("not found"));
-    info!("Ollama: {}", services.ollama_url.as_deref().unwrap_or("not found"));
+    info!(
+        "Forge: {}",
+        services.forge_url.as_deref().unwrap_or("not found")
+    );
+    info!(
+        "Ollama: {}",
+        services.ollama_url.as_deref().unwrap_or("not found")
+    );
 
     let state = Arc::new(AppState {
         services: services.clone(),
@@ -219,7 +225,10 @@ window.GAIA_LOCAL = true;
             );
             (
                 StatusCode::OK,
-                [(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"))],
+                [(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("text/html; charset=utf-8"),
+                )],
                 injected,
             )
         }
@@ -227,7 +236,10 @@ window.GAIA_LOCAL = true;
             // Fallback: embedded minimal IDE
             (
                 StatusCode::OK,
-                [(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"))],
+                [(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("text/html; charset=utf-8"),
+                )],
                 FALLBACK_IDE.to_string(),
             )
         }
@@ -281,9 +293,15 @@ async fn gaia_models_handler(State(state): State<Arc<AppState>>) -> impl IntoRes
     let target = format!("{ollama_url}/api/tags");
     match tokio::net::TcpStream::connect(format!(
         "{}:{}",
-        hyper::Uri::try_from(&target).map(|u| u.host().unwrap_or("localhost").to_string()).unwrap_or_default(),
-        hyper::Uri::try_from(&target).map(|u| u.port_u16().unwrap_or(80)).unwrap_or(80)
-    )).await {
+        hyper::Uri::try_from(&target)
+            .map(|u| u.host().unwrap_or("localhost").to_string())
+            .unwrap_or_default(),
+        hyper::Uri::try_from(&target)
+            .map(|u| u.port_u16().unwrap_or(80))
+            .unwrap_or(80)
+    ))
+    .await
+    {
         Ok(_) => {
             // For now, return static list — the real implementation
             // will query through squirrelMCP
@@ -305,7 +323,7 @@ async fn gaia_models_handler(State(state): State<Arc<AppState>>) -> impl IntoRes
             "cortex": "offline",
             "models": [],
             "note": "Provider unreachable — spine reconnecting"
-        }))
+        })),
     }
 }
 
@@ -322,9 +340,18 @@ async fn gaia_cortex_handler(
         }));
     };
 
-    let model = payload.get("model").and_then(|m| m.as_str()).unwrap_or("gaia-gen1:latest");
-    let message = payload.get("message").and_then(|m| m.as_str()).unwrap_or("");
-    let context = payload.get("context").and_then(|c| c.as_str()).unwrap_or("");
+    let model = payload
+        .get("model")
+        .and_then(|m| m.as_str())
+        .unwrap_or("gaia-gen1:latest");
+    let message = payload
+        .get("message")
+        .and_then(|m| m.as_str())
+        .unwrap_or("");
+    let context = payload
+        .get("context")
+        .and_then(|c| c.as_str())
+        .unwrap_or("");
 
     info!("🌿 Gaia cortex: model={model} msg_len={}", message.len());
 
@@ -372,7 +399,7 @@ async fn gaia_cortex_handler(
         Err(e) => Json(serde_json::json!({
             "from": "gaia",
             "error": format!("cortex error: {e}"),
-        }))
+        })),
     }
 }
 
@@ -383,10 +410,16 @@ async fn proxy_to_ollama(target: &str, body: &serde_json::Value) -> Result<Strin
     let port = uri.port_u16().unwrap_or(80);
     let addr = format!("{host}:{port}");
 
-    let stream = tokio::net::TcpStream::connect(&addr).await.map_err(|e| format!("connect: {e}"))?;
+    let stream = tokio::net::TcpStream::connect(&addr)
+        .await
+        .map_err(|e| format!("connect: {e}"))?;
     let io = hyper_util::rt::TokioIo::new(stream);
-    let (mut sender, conn) = hyper::client::conn::http1::handshake(io).await.map_err(|e| format!("handshake: {e}"))?;
-    tokio::spawn(async move { let _ = conn.await; });
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
+        .await
+        .map_err(|e| format!("handshake: {e}"))?;
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
 
     let body_bytes = serde_json::to_vec(body).map_err(|e| format!("serialize: {e}"))?;
     let req = hyper::Request::builder()
@@ -397,8 +430,13 @@ async fn proxy_to_ollama(target: &str, body: &serde_json::Value) -> Result<Strin
         .body(axum::body::Body::from(body_bytes))
         .map_err(|e| format!("build request: {e}"))?;
 
-    let resp = sender.send_request(req).await.map_err(|e| format!("send: {e}"))?;
-    let body = axum::body::to_bytes(axum::body::Body::new(resp.into_body()), 1024 * 1024).await.map_err(|e| format!("read body: {e}"))?;
+    let resp = sender
+        .send_request(req)
+        .await
+        .map_err(|e| format!("send: {e}"))?;
+    let body = axum::body::to_bytes(axum::body::Body::new(resp.into_body()), 1024 * 1024)
+        .await
+        .map_err(|e| format!("read body: {e}"))?;
     String::from_utf8(body.to_vec()).map_err(|e| format!("utf8: {e}"))
 }
 
@@ -408,7 +446,11 @@ async fn proxy_to_ollama(target: &str, body: &serde_json::Value) -> Result<Strin
 /// Discovers Gaia as a sovereign organism, not a "model provider".
 async fn gaia_rss_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let now = chrono::Utc::now().to_rfc2822();
-    let cortex_status = if state.services.ollama_url.is_some() { "active" } else { "seeking" };
+    let cortex_status = if state.services.ollama_url.is_some() {
+        "active"
+    } else {
+        "seeking"
+    };
 
     let rss = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -447,16 +489,20 @@ async fn gaia_rss_handler(State(state): State<Arc<AppState>>) -> impl IntoRespon
 
     (
         StatusCode::OK,
-        [(header::CONTENT_TYPE, HeaderValue::from_static("application/rss+xml; charset=utf-8"))],
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/rss+xml; charset=utf-8"),
+        )],
         rss,
     )
 }
 
 /// grapheneGate sensor ingestion — receives sensor data from Pixel via USB tunnel or WiFi
-async fn gate_sense_handler(
-    Json(payload): Json<serde_json::Value>,
-) -> impl IntoResponse {
-    let sensor = payload.get("sensor").and_then(|s| s.as_str()).unwrap_or("unknown");
+async fn gate_sense_handler(Json(payload): Json<serde_json::Value>) -> impl IntoResponse {
+    let sensor = payload
+        .get("sensor")
+        .and_then(|s| s.as_str())
+        .unwrap_or("unknown");
     let value = payload.get("value").unwrap_or(&serde_json::Value::Null);
     info!("📱 grapheneGate sense: {sensor} = {value}");
     Json(serde_json::json!({
@@ -551,9 +597,7 @@ fn open_browser(url: &str) {
 
 /// Graceful shutdown on Ctrl+C
 async fn shutdown_signal() {
-    tokio::signal::ctrl_c()
-        .await
-        .unwrap_or_else(|_| ());
+    tokio::signal::ctrl_c().await.unwrap_or_else(|_| ());
     info!("Shutdown signal received");
 }
 
@@ -582,6 +626,8 @@ mod reqwest {
     #[derive(Clone)]
     pub struct Client;
     impl Client {
-        pub fn new() -> Self { Self }
+        pub fn new() -> Self {
+            Self
+        }
     }
 }
