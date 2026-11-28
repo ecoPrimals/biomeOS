@@ -543,7 +543,7 @@ impl Default for LogRotationConfig {
 impl Default for SessionConfig {
     fn default() -> Self {
         Self {
-            timeout: Duration::from_secs(30 * 60), // 30 minutes
+            timeout: Duration::from_mins(30),
             storage: SessionStorage::Memory,
             cookie: CookieConfig::default(),
             fixation_protection: true,
