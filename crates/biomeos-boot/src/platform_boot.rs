@@ -56,9 +56,7 @@ pub fn query_access(path: &Path) -> u32 {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path)
-            .map(|m| m.permissions().mode() & 0o777)
-            .unwrap_or(0)
+        std::fs::metadata(path).map_or(0, |m| m.permissions().mode() & 0o777)
     }
 
     #[cfg(not(unix))]

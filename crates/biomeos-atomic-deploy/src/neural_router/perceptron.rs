@@ -122,8 +122,8 @@ impl PerceptronWeights {
             return None;
         }
         let mut weights = [0.0f32; WEIGHT_VEC_LEN];
-        for (i, chunk) in data.chunks_exact(4).enumerate() {
-            weights[i] = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        for (i, chunk) in data.as_chunks::<4>().0.iter().enumerate() {
+            weights[i] = f32::from_le_bytes(*chunk);
         }
         tracing::info!(
             "perceptron: loaded {} weights from {}",

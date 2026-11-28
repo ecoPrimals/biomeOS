@@ -96,7 +96,7 @@ impl NeuralApiServer {
                     .into();
 
             for port in TCP_SPAWN_BASE..(TCP_SPAWN_BASE + TCP_SPAWN_SCAN_RANGE) {
-                let addr = format!("{}:{}", &host, port);
+                let addr = format!("{}:{}", host, port);
                 let capabilities = probe_tcp_capabilities(&addr).await;
                 if capabilities.is_empty() {
                     continue;
@@ -459,7 +459,7 @@ impl NeuralApiServer {
         let mut primal_sockets: std::collections::HashMap<String, String> =
             std::collections::HashMap::new();
 
-        for (_capability, providers) in &capabilities {
+        for providers in capabilities.values() {
             for provider in providers {
                 let primal_name: &str = &provider.primal_name;
                 if primal_sockets.contains_key(primal_name) {
@@ -495,7 +495,7 @@ impl NeuralApiServer {
             let sample_method = toml_methods.first().cloned().unwrap_or_default();
             let needs_update = reg
                 .get_translation(&sample_method)
-                .map_or(true, |t| t.socket.is_empty() || t.socket != *socket_str);
+                .is_none_or(|t| t.socket.is_empty() || t.socket != *socket_str);
 
             if !needs_update {
                 continue;
