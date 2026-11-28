@@ -319,6 +319,7 @@ fn router(state: Arc<AppState>, vendor_dir: &Path) -> Router {
         .route("/api/agent", get(agent::agent))
         .route("/api/models", get(brain::models))
         .route("/api/chat", post(brain::plain_chat))
+        .route("/api/cross", post(brain::cross))
         .route("/api/reach", get(reach::available))
         // Services carried through this origin
         .route("/api/forge/{*path}", get(proxy::forge_proxy).post(proxy::forge_proxy))

@@ -267,6 +267,44 @@ pub struct PlainChat {
     options: Option<Value>,
 }
 
+/// What the page asks when one model should hear another.
+#[derive(Debug, Deserialize)]
+pub struct CrossAsk {
+    message: String,
+    models: Vec<String>,
+}
+
+/// `/api/cross` — the first model answers `message`, and each next one hears
+/// what the one before it said. Squirrel picks the gate that holds each model.
+pub async fn cross(
+    State(state): State<Arc<AppState>>,
+    Json(asked): Json<CrossAsk>,
+) -> impl IntoResponse {
+    let Some(socket) = Brain::here(&state).squirrel else {
+        return Json(json!({ "error": "squirrel is not on this machine" }));
+    };
+    let names: Vec<&str> = asked
+        .models
+        .iter()
+        .map(|n| n.trim())
+        .filter(|n| !n.is_empty())
+        .take(4)
+        .collect();
+    if asked.message.trim().is_empty() || names.len() < 2 {
+        return Json(json!({ "error": "give a message and at least two models" }));
+    }
+    match squirrel::rpc(
+        &socket,
+        "ai.cross",
+        json!({ "message": asked.message, "models": names, "speaker": "human" }),
+    )
+    .await
+    {
+        Ok(trail) => Json(trail),
+        Err(why) => Json(json!({ "error": why })),
+    }
+}
+
 /// `/api/chat` — chat without tools, answered as lines of JSON as the model
 /// writes: `{"message":{"content":..}}` for each piece of text, `{"note":..}`
 /// for something the user should know, and at the end `{"done":true}` or
