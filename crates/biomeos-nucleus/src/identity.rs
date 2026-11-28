@@ -101,6 +101,7 @@ impl IdentityLayerImpl {
     /// - Security provider socket cannot be discovered (service not running or socket not found)
     #[expect(
         clippy::unused_async,
+        clippy::unused_async_trait_impl,
         reason = "public API contract — callers already .await"
     )]
     pub async fn new() -> Result<Self> {
@@ -119,6 +120,7 @@ impl IdentityLayerImpl {
     /// Returns an error if security provider socket discovery fails and no fallback is available.
     #[expect(
         clippy::unused_async,
+        clippy::unused_async_trait_impl,
         reason = "public API contract — callers already .await"
     )]
     pub async fn new_with(
