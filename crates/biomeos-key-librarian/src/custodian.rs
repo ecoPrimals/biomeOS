@@ -15,12 +15,16 @@ use serde_json::Value;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+use crate::audit::{AuditLedger, Decision};
 use crate::custody::{
     AuthenticatedSender, BearDogTransport, CustodyError, CustodyFuture, ImportRequest,
     JsonRpcError, JsonRpcRequest, JsonRpcResponse, ProviderRequest, ProviderResponse,
     RedirectPolicy, SecretCustody,
 };
-use crate::policy::{HttpMethod, ProviderPolicy};
+use crate::policy::{
+    CapabilityState, DNS_READ_PATH_TEMPLATE, HttpMethod, Operation, Policy, ProviderPolicy,
+    TOKEN_VERIFY_PATH, ZONES_READ_PATH, provider_path_allowed,
+};
 
 const JSONRPC_VERSION: &str = "2.0";
 const METHOD_NOT_FOUND: i64 = -32601;
@@ -112,11 +116,23 @@ pub enum CustodianError {
 pub struct CustodianHandler<C, V> {
     custody: Arc<C>,
     identity: Arc<V>,
+    policy: Arc<Policy>,
+    audit: Arc<AuditLedger>,
 }
 
 impl<C, V> CustodianHandler<C, V> {
-    pub fn new(custody: Arc<C>, identity: Arc<V>) -> Self {
-        Self { custody, identity }
+    pub fn new(
+        custody: Arc<C>,
+        identity: Arc<V>,
+        policy: Arc<Policy>,
+        audit: Arc<AuditLedger>,
+    ) -> Self {
+        Self {
+            custody,
+            identity,
+            policy,
+            audit,
+        }
     }
 }
 
@@ -134,7 +150,6 @@ where
         match request.method.as_str() {
             "custody.import" => self.import(id, request.params).await,
             "custody.provider_send" => self.provider_send(id, request.params).await,
-            "identity.verify" => self.identity_verify(id, request.params).await,
             _ => rpc_error(id, METHOD_NOT_FOUND, "method not found"),
         }
     }
@@ -144,23 +159,48 @@ where
             Ok(params) => params,
             Err(_) => return rpc_error(id, INVALID_PARAMS, "invalid params"),
         };
+        let subject = params.authorization.subject.clone();
         if !self
-            .authorized(params.authorization, "custody.import")
+            .authorized(&params.authorization, "custody.import")
             .await
         {
             return rpc_error(id, UNAUTHORIZED, "unauthorized");
         }
-        if !valid_import_provider(&params.provider) {
+        if !self.import_allowed(&params.handle, &params.provider) {
+            let _ = self.audit.append(
+                &subject,
+                &params.handle,
+                "custody.import",
+                Decision::Refuse,
+                None,
+            );
             return rpc_error(id, INVALID_PARAMS, "invalid provider policy");
         }
         let request = ImportRequest {
-            handle: params.handle,
+            handle: params.handle.clone(),
             secret: Zeroizing::new(params.secret),
             provider: params.provider,
         };
-        match self.custody.import(request).await {
-            Ok(()) => rpc_result(id, Value::Null),
-            Err(_) => rpc_error(id, INTERNAL_ERROR, "custody operation failed"),
+        if self.custody.import(request).await.is_ok() {
+            match self.audit.append(
+                &subject,
+                &params.handle,
+                "custody.import",
+                Decision::Allow,
+                None,
+            ) {
+                Ok(_) => rpc_result(id, Value::Null),
+                Err(_) => rpc_error(id, INTERNAL_ERROR, "audit operation failed"),
+            }
+        } else {
+            let _ = self.audit.append(
+                &subject,
+                &params.handle,
+                "custody.import",
+                Decision::Refuse,
+                None,
+            );
+            rpc_error(id, INTERNAL_ERROR, "custody operation failed")
         }
     }
 
@@ -169,44 +209,98 @@ where
             Ok(params) => params,
             Err(_) => return rpc_error(id, INVALID_PARAMS, "invalid params"),
         };
+        let subject = params.authorization.subject.clone();
         if !self
-            .authorized(params.authorization, "custody.provider_send")
+            .authorized(&params.authorization, "custody.provider_send")
             .await
         {
             return rpc_error(id, UNAUTHORIZED, "unauthorized");
         }
-        match self.custody.send(params.handle, params.request).await {
-            Ok(response) => match serde_json::to_value(response) {
-                Ok(value) => rpc_result(id, value),
-                Err(_) => rpc_error(id, INTERNAL_ERROR, "custody operation failed"),
-            },
-            Err(_) => rpc_error(id, INTERNAL_ERROR, "custody operation failed"),
-        }
-    }
-
-    async fn identity_verify(&self, id: u64, params: Value) -> JsonRpcResponse {
-        let params: IdentityVerifyRequest = match serde_json::from_value(params) {
-            Ok(params) => params,
-            Err(_) => return rpc_error(id, INVALID_PARAMS, "invalid params"),
+        let Some(operation) =
+            self.provider_operation_allowed(&subject, &params.handle, &params.request)
+        else {
+            let _ = self.audit.append(
+                &subject,
+                &params.handle,
+                "custody.provider_send",
+                Decision::Refuse,
+                None,
+            );
+            return rpc_error(id, UNAUTHORIZED, "capability refused");
         };
-        match self.identity.verify(params).await {
-            Ok(verification) => match serde_json::to_value(verification) {
-                Ok(value) => rpc_result(id, value),
-                Err(_) => rpc_error(id, INTERNAL_ERROR, "identity operation failed"),
-            },
-            Err(_) => rpc_error(id, INTERNAL_ERROR, "identity operation failed"),
+        if let Ok(response) = self
+            .custody
+            .send(params.handle.clone(), params.request)
+            .await
+        {
+            match serde_json::to_value(response) {
+                Ok(value) => match self.audit.append(
+                    &subject,
+                    &params.handle,
+                    operation.name(),
+                    Decision::Allow,
+                    value
+                        .get("status")
+                        .and_then(Value::as_u64)
+                        .and_then(|status| u16::try_from(status).ok()),
+                ) {
+                    Ok(_) => rpc_result(id, value),
+                    Err(_) => rpc_error(id, INTERNAL_ERROR, "audit operation failed"),
+                },
+                Err(_) => rpc_error(id, INTERNAL_ERROR, "custody operation failed"),
+            }
+        } else {
+            let _ = self.audit.append(
+                &subject,
+                &params.handle,
+                operation.name(),
+                Decision::Refuse,
+                None,
+            );
+            rpc_error(id, INTERNAL_ERROR, "custody operation failed")
         }
     }
 
-    async fn authorized(&self, authorization: RpcAuthorization, method: &str) -> bool {
+    async fn authorized(&self, authorization: &RpcAuthorization, method: &str) -> bool {
         self.identity
             .verify(IdentityVerifyRequest {
-                subject: authorization.subject,
-                proof: authorization.proof,
+                subject: authorization.subject.clone(),
+                proof: authorization.proof.clone(),
                 method: method.to_owned(),
             })
             .await
             .is_ok_and(|verification| verification.verified)
+    }
+
+    fn import_allowed(&self, handle: &str, provider: &ProviderPolicy) -> bool {
+        self.policy.handle(handle).is_some_and(|item| {
+            item.state == CapabilityState::Null
+                && item.provider == *provider
+                && valid_import_provider(provider)
+        })
+    }
+
+    fn provider_operation_allowed(
+        &self,
+        subject: &str,
+        handle: &str,
+        request: &ProviderRequest,
+    ) -> Option<Operation> {
+        let operation = operation_for_request(request)?;
+        let item = self.policy.handle(handle)?;
+        (matches!(item.state, CapabilityState::Inner | CapabilityState::Outer)
+            && item.principals.iter().any(|principal| principal == subject)
+            && item.operations.contains(&operation)
+            && !item.approvals.required
+            && item.budget.max_spend_usd == 0
+            && item.provider.host == request.host
+            && item.provider.methods.contains(&request.method)
+            && item
+                .provider
+                .paths
+                .iter()
+                .any(|path| provider_path_allowed(path, &request.path)))
+        .then_some(operation)
     }
 }
 
@@ -267,6 +361,20 @@ fn valid_import_provider(provider: &ProviderPolicy) -> bool {
                     | "/client/v4/zones/{zone_id}/dns_records"
             )
         })
+}
+
+fn operation_for_request(request: &ProviderRequest) -> Option<Operation> {
+    if request.method != HttpMethod::Get {
+        return None;
+    }
+    match request.path.as_str() {
+        TOKEN_VERIFY_PATH => Some(Operation::CloudflareTokenVerify),
+        ZONES_READ_PATH => Some(Operation::CloudflareZonesRead),
+        path if provider_path_allowed(DNS_READ_PATH_TEMPLATE, path) => {
+            Some(Operation::CloudflareDnsRead)
+        }
+        _ => None,
+    }
 }
 
 #[derive(Clone)]
@@ -464,7 +572,34 @@ mod tests {
 
     #[tokio::test]
     async fn custody_rpc_refuses_unverified_callers() {
-        let handler = CustodianHandler::new(Arc::new(NeverCustody), Arc::new(DenyVerifier));
+        let policy = Policy::parse(
+            r#"# gaia-capability-policy/v1
+schema = "gaia.capability-policy/v1"
+[[handles]]
+handle = "cloudflare-primary"
+state = "outer"
+principals = ["gaia"]
+operations = ["cloudflare.zones.read"]
+[handles.provider]
+host = "api.cloudflare.com"
+methods = ["GET"]
+paths = ["/client/v4/zones"]
+[handles.approvals]
+required = false
+[handles.budget]
+max_spend_usd = 0
+"#,
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        let directory = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+        let audit = AuditLedger::open(directory.path().join("audit.jsonl"))
+            .unwrap_or_else(|error| panic!("{error}"));
+        let handler = CustodianHandler::new(
+            Arc::new(NeverCustody),
+            Arc::new(DenyVerifier),
+            Arc::new(policy),
+            Arc::new(audit),
+        );
         let response = handler
             .handle(JsonRpcRequest {
                 jsonrpc: JSONRPC_VERSION.to_owned(),

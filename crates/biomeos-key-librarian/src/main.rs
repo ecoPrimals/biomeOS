@@ -48,6 +48,10 @@ enum Command {
     Custodian {
         #[arg(long, default_value_t = default_custodian_endpoint().to_owned())]
         listen: String,
+        #[arg(long)]
+        policy: PathBuf,
+        #[arg(long)]
+        ledger: PathBuf,
         #[arg(long, default_value_t = default_bear_dog_endpoint().to_owned())]
         bear_dog_endpoint: String,
         #[arg(long, default_value = "eco.primals.gaia.librarian")]
@@ -141,20 +145,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Custodian {
             listen,
+            policy,
+            ledger,
             bear_dog_endpoint,
             vault_service,
         } => {
-            let sender = Arc::new(CloudflareHttpSender::new(&ProviderHttpConfig {
-                timeout: std::time::Duration::from_secs(30),
-                connect_timeout: std::time::Duration::from_secs(10),
-                max_response_bytes: 1024 * 1024,
-            })?);
-            let custody = Arc::new(KeyringCustody::new(vault_service, sender));
-            let verifier = Arc::new(BearDogIdentityVerifier::new(local_transport(
-                &bear_dog_endpoint,
-            )?));
-            let handler = Arc::new(CustodianHandler::new(custody, verifier));
-            run_custodian(listen, handler).await?;
+            launch_custodian(listen, policy, ledger, bear_dog_endpoint, vault_service).await?;
         }
         Command::Cloudflare {
             policy,
@@ -200,6 +196,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
+    Ok(())
+}
+
+async fn launch_custodian(
+    listen: String,
+    policy: PathBuf,
+    ledger: PathBuf,
+    bear_dog_endpoint: String,
+    vault_service: String,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let sender = Arc::new(CloudflareHttpSender::new(&ProviderHttpConfig {
+        timeout: std::time::Duration::from_secs(30),
+        connect_timeout: std::time::Duration::from_secs(10),
+        max_response_bytes: 1024 * 1024,
+    })?);
+    let custody = Arc::new(KeyringCustody::new(vault_service, sender));
+    let verifier = Arc::new(BearDogIdentityVerifier::new(local_transport(
+        &bear_dog_endpoint,
+    )?));
+    let handler = Arc::new(CustodianHandler::new(
+        custody,
+        verifier,
+        Arc::new(Policy::from_path(&policy)?),
+        Arc::new(audit::AuditLedger::open(ledger)?),
+    ));
+    run_custodian(listen, handler).await?;
     Ok(())
 }
 
