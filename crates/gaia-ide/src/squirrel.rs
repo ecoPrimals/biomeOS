@@ -99,7 +99,9 @@ pub async fn rpc(socket: &Path, method: &str, params: Value) -> Result<Value, St
 /// Continue a conversation through squirrel (`ai.chat` with `messages`).
 ///
 /// `body` is the engine's own chat request (`model`, `messages`, `tools`,
-/// `options`); squirrel picks the provider that has the model. Each piece of
+/// `options`), with `speaker`: who wrote the last user message (`"human"`,
+/// or `"program"` for this IDE's own words), which squirrel's dignity look
+/// weighs it by. Squirrel picks the provider that has the model. Each piece of
 /// text is sent on `events` as `{"t":"delta","text":...}` as it arrives.
 /// Dropping the returned future hangs up, and squirrel then stops the model.
 #[cfg(unix)]
@@ -124,7 +126,7 @@ pub async fn chat_stream(
     let (reading, mut writing) = stream.into_split();
 
     let mut params = serde_json::json!({ "stream": true });
-    for field in ["model", "messages", "tools", "options"] {
+    for field in ["model", "messages", "tools", "options", "speaker"] {
         if let Some(value) = body.get(field) {
             params[field] = value.clone();
         }

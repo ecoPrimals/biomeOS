@@ -338,6 +338,7 @@ async fn run(
             "tools": offered,
             "stream": true,
             "options": { "num_ctx": NUM_CTX, "temperature": 0.2 },
+            "speaker": speaker(&convo.messages),
         });
         let mut reply = brain.chat(&body, &ask.model, &events).await?;
         if reply.tool_calls.is_empty() {
@@ -506,6 +507,20 @@ async fn one_call(
         .messages
         .push(json!({ "role": "tool", "tool_name": name, "content": text }));
     circling
+}
+
+/// Who wrote the last user message: the person, or this loop when it told
+/// the model to go on. Squirrel weighs the message by it.
+fn speaker(messages: &[Value]) -> &'static str {
+    let last = messages
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "user")
+        .and_then(|m| m["content"].as_str());
+    match last {
+        Some(NUDGE | NUDGE_SILENT) => "program",
+        _ => "human",
+    }
 }
 
 /// Whether an answer ends by announcing a step rather than taking it
@@ -1161,5 +1176,27 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(on, FromBrowser::Ask(a) if a.primals && a.cursor));
+    }
+
+    #[test]
+    fn the_loops_own_words_are_said_to_be_a_programs() {
+        let mut messages = vec![
+            json!({ "role": "system", "content": "sys" }),
+            json!({ "role": "user", "content": "you need to fix the cart total" }),
+        ];
+        assert_eq!(speaker(&messages), "human");
+
+        messages.push(json!({ "role": "assistant", "content": "" }));
+        messages.push(json!({ "role": "user", "content": NUDGE_SILENT }));
+        assert_eq!(speaker(&messages), "program");
+        messages.push(json!({ "role": "assistant", "content": "Let's fix it." }));
+        messages.push(json!({ "role": "user", "content": NUDGE }));
+        assert_eq!(speaker(&messages), "program");
+
+        // The person again: tool results in between do not change who spoke.
+        messages.push(json!({ "role": "user", "content": "now run the tests" }));
+        messages.push(json!({ "role": "tool", "tool_name": "run", "content": "ok" }));
+        assert_eq!(speaker(&messages), "human");
+        assert_eq!(speaker(&[]), "human");
     }
 }

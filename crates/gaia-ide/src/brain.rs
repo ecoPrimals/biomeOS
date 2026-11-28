@@ -100,7 +100,7 @@ impl Brain {
             .engine
             .as_deref()
             .ok_or("No model engine was found on this device.")?;
-        direct(base, body, model, events).await
+        direct(base, &for_the_engine(body), model, events).await
     }
 
     /// The models there are, each with whether it can use tools, and the
@@ -137,6 +137,18 @@ impl Brain {
         models.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
         Ok(json!({ "models": models, "engine": base, "via": "engine" }))
     }
+}
+
+/// `body` as the engine takes it: without `speaker`, which is for squirrel.
+fn for_the_engine(body: &Value) -> std::borrow::Cow<'_, Value> {
+    if body.get("speaker").is_none() {
+        return std::borrow::Cow::Borrowed(body);
+    }
+    let mut plain = body.clone();
+    if let Some(fields) = plain.as_object_mut() {
+        fields.remove("speaker");
+    }
+    std::borrow::Cow::Owned(plain)
 }
 
 /// Squirrel's list of models that can chat, in the page's form. `None` when
@@ -266,7 +278,10 @@ pub async fn plain_chat(
     let (lines, body) = mpsc::channel::<Bytes>(64);
     let work = tokio::spawn(async move {
         let (events, mut told) = mpsc::channel::<Value>(64);
-        let mut body = json!({ "model": asked.model, "messages": asked.messages, "stream": true });
+        // The page sends what the person typed.
+        let mut body = json!({
+            "model": asked.model, "messages": asked.messages, "stream": true, "speaker": "human",
+        });
         if let Some(options) = asked.options {
             body["options"] = options;
         }

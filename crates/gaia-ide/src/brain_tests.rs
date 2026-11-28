@@ -122,7 +122,20 @@ fn question() -> Value {
         "tools": [{ "type": "function", "function": { "name": "list_dir" } }],
         "stream": true,
         "options": { "num_ctx": 16384, "temperature": 0.2 },
+        "speaker": "human",
     })
+}
+
+#[test]
+fn who_wrote_the_message_is_for_squirrel_and_not_for_the_engine() {
+    let asked = question();
+    let plain = for_the_engine(&asked);
+    assert!(plain.get("speaker").is_none());
+    assert_eq!(plain["messages"], asked["messages"]);
+    assert_eq!(plain["options"], asked["options"]);
+
+    let already = json!({ "model": "m", "messages": [] });
+    assert_eq!(*for_the_engine(&already), already);
 }
 
 /// Everything sent on `events` so far.
@@ -187,6 +200,7 @@ async fn a_chat_goes_through_squirrel_piece_by_piece() {
     assert_eq!(params["messages"][0]["content"], "what is in src?");
     assert_eq!(params["tools"][0]["function"]["name"], "list_dir");
     assert_eq!(params["options"]["num_ctx"], 16384);
+    assert_eq!(params["speaker"], "human");
     assert_eq!(
         engine_asked.load(Ordering::SeqCst),
         0,
