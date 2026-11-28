@@ -143,8 +143,7 @@ async fn test_discovery_integration_summary() {
         .arg("songbird")
         .stdout(Stdio::null())
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+        .is_ok_and(|status| status.success());
 
     println!("📊 Discovery Environment:");
     println!("   Available Primals:");
