@@ -63,6 +63,8 @@ pub mod executor;
 #[cfg(test)]
 mod executor_tests;
 pub mod graph;
+/// Arena rules and the expert map (`inference.arena`, `inference.moe`).
+pub mod hippodrome;
 #[cfg(test)]
 mod graph_tests;
 pub mod inference;

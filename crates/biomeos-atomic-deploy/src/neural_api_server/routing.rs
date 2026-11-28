@@ -384,6 +384,8 @@ impl NeuralApiServer {
             Route::InferenceComplete => dispatch(self.inference_handler.complete(params).await, id),
             Route::InferenceEmbed => dispatch(self.inference_handler.embed(params).await, id),
             Route::InferenceModels => dispatch(self.inference_handler.models(params).await, id),
+            Route::InferenceArena => dispatch(crate::handlers::hippodrome::arena(params), id),
+            Route::InferenceMoe => dispatch(crate::handlers::hippodrome::moe(params), id),
             // Health probes (SEMANTIC_METHOD_NAMING_STANDARD.md compliance)
             Route::HealthCheck => dispatch(self.health_check().await, id),
             Route::HealthLiveness => dispatch(self.health_liveness(), id),
