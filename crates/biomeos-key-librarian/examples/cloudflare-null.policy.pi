@@ -17,6 +17,7 @@ methods = ["GET"]
 paths = [
   "/client/v4/user/tokens/verify",
   "/client/v4/zones",
+  "/client/v4/zones/{zone_id}/dns_records",
 ]
 
 [handles.approvals]

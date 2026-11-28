@@ -7,7 +7,10 @@ use crate::cloudflare::{DnsPlan, DnsRecord, plan_dns};
 use crate::custody::{
     CustodyError, ProviderRequest, ProviderResponse, RedirectPolicy, SecretCustody,
 };
-use crate::policy::{CapabilityState, HttpMethod, Operation, Policy};
+use crate::policy::{
+    CapabilityState, HttpMethod, Operation, Policy, TOKEN_VERIFY_PATH, ZONES_READ_PATH,
+    valid_zone_id,
+};
 
 #[derive(Debug, Error)]
 pub enum BrokerError {
@@ -43,7 +46,7 @@ impl<C: SecretCustody> Broker<C> {
             requester,
             handle,
             Operation::CloudflareTokenVerify,
-            "/client/v4/user/tokens/verify".to_owned(),
+            TOKEN_VERIFY_PATH.to_owned(),
         )
         .await
     }
@@ -57,7 +60,7 @@ impl<C: SecretCustody> Broker<C> {
             requester,
             handle,
             Operation::CloudflareZonesRead,
-            "/client/v4/zones".to_owned(),
+            ZONES_READ_PATH.to_owned(),
         )
         .await
     }
@@ -68,7 +71,7 @@ impl<C: SecretCustody> Broker<C> {
         handle: &str,
         zone_id: &str,
     ) -> Result<ProviderResponse, BrokerError> {
-        if !valid_identifier(zone_id) {
+        if !valid_zone_id(zone_id) {
             return self.refuse(requester, handle, Operation::CloudflareDnsRead);
         }
         self.read(
@@ -87,12 +90,17 @@ impl<C: SecretCustody> Broker<C> {
         current: &[DnsRecord],
         desired: &[DnsRecord],
     ) -> Result<DnsPlan, BrokerError> {
-        self.authorize(
-            requester,
-            handle,
-            Operation::CloudflareDnsPlan,
-            CapabilityState::Inner,
-        )?;
+        if self
+            .authorize(
+                requester,
+                handle,
+                Operation::CloudflareDnsPlan,
+                CapabilityState::Inner,
+            )
+            .is_err()
+        {
+            return self.refuse(requester, handle, Operation::CloudflareDnsPlan);
+        }
         let plan = plan_dns(current, desired);
         self.audit.append(
             requester,
@@ -160,7 +168,7 @@ impl<C: SecretCustody> Broker<C> {
     ) -> Result<String, BrokerError> {
         let item = self.policy.handle(handle).ok_or(BrokerError::Refused)?;
         let state_allowed = match minimum_state {
-            CapabilityState::Null => true,
+            CapabilityState::Null => item.state == CapabilityState::Null,
             CapabilityState::Outer => {
                 matches!(item.state, CapabilityState::Outer | CapabilityState::Inner)
             }
@@ -192,21 +200,20 @@ impl<C: SecretCustody> Broker<C> {
     }
 }
 
-fn valid_identifier(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
-}
-
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
+    use crate::audit::AuditEntry;
     use crate::custody::{CustodyFuture, ImportRequest};
 
-    struct NoopCustody;
+    #[derive(Default)]
+    struct CaptureCustody {
+        requests: Mutex<Vec<ProviderRequest>>,
+    }
 
-    impl SecretCustody for NoopCustody {
+    impl SecretCustody for CaptureCustody {
         fn import(&self, _request: ImportRequest) -> CustodyFuture<'_, ()> {
             Box::pin(async { Ok(()) })
         }
@@ -214,9 +221,13 @@ mod tests {
         fn send(
             &self,
             _handle: String,
-            _request: ProviderRequest,
+            request: ProviderRequest,
         ) -> CustodyFuture<'_, ProviderResponse> {
-            Box::pin(async {
+            Box::pin(async move {
+                self.requests
+                    .lock()
+                    .map_err(|_| CustodyError::Unavailable)?
+                    .push(request);
                 Ok(ProviderResponse {
                     status: 200,
                     body: Vec::new(),
@@ -225,7 +236,15 @@ mod tests {
         }
     }
 
-    fn broker(state: &str, principals: &str) -> Broker<NoopCustody> {
+    fn broker(
+        state: &str,
+        principals: &str,
+        approval: bool,
+    ) -> (
+        Broker<CaptureCustody>,
+        Arc<CaptureCustody>,
+        std::path::PathBuf,
+    ) {
         let source = format!(
             r#"
 schema = "gaia.capability-policy/v1"
@@ -233,13 +252,22 @@ schema = "gaia.capability-policy/v1"
 handle = "cf"
 state = "{state}"
 principals = [{principals}]
-operations = ["cloudflare.token.verify", "cloudflare.dns.plan"]
+operations = [
+  "cloudflare.token.verify",
+  "cloudflare.zones.read",
+  "cloudflare.dns.read",
+  "cloudflare.dns.plan",
+]
 [handles.provider]
 host = "api.cloudflare.com"
 methods = ["GET"]
-paths = ["/client/v4/user/tokens/verify"]
+paths = [
+  "/client/v4/user/tokens/verify",
+  "/client/v4/zones",
+  "/client/v4/zones/{{zone_id}}/dns_records",
+]
 [handles.approvals]
-required = false
+required = {approval}
 [handles.budget]
 max_spend_usd = 0
 "#
@@ -247,39 +275,99 @@ max_spend_usd = 0
         let policy = Policy::parse(&source).unwrap_or_else(|error| panic!("{error}"));
         let directory = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
         let path = directory.keep().join("audit.jsonl");
-        let audit = AuditLedger::open(path).unwrap_or_else(|error| panic!("{error}"));
-        Broker::new(policy, Arc::new(NoopCustody), Arc::new(audit))
+        let audit = AuditLedger::open(&path).unwrap_or_else(|error| panic!("{error}"));
+        let custody = Arc::new(CaptureCustody::default());
+        (
+            Broker::new(policy, Arc::clone(&custody), Arc::new(audit)),
+            custody,
+            path,
+        )
     }
 
     #[tokio::test]
-    async fn state_and_principal_are_enforced() {
-        assert!(
-            broker("null", "\"gaia\"")
-                .token_verify("gaia", "cf")
-                .await
-                .is_err()
+    async fn cloudflare_operations_map_to_exact_paths() {
+        let (broker, custody, _) = broker("inner", "\"gaia\"", false);
+        assert!(broker.token_verify("gaia", "cf").await.is_ok());
+        assert!(broker.zones_read("gaia", "cf").await.is_ok());
+        assert!(broker.dns_read("gaia", "cf", "zone_123-abc").await.is_ok());
+        assert!(broker.dns_plan("gaia", "cf", &[], &[]).is_ok());
+        let requests = custody
+            .requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let paths: Vec<_> = requests
+            .iter()
+            .map(|request| request.path.as_str())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                TOKEN_VERIFY_PATH,
+                ZONES_READ_PATH,
+                "/client/v4/zones/zone_123-abc/dns_records",
+            ]
         );
         assert!(
-            broker("outer", "\"gaia\"")
-                .token_verify("other", "cf")
-                .await
-                .is_err()
+            requests
+                .iter()
+                .all(|request| request.method == HttpMethod::Get)
         );
+    }
+
+    #[tokio::test]
+    async fn invalid_zone_ids_are_refused_before_custody() {
+        let (broker, custody, path) = broker("outer", "\"gaia\"", false);
+        for zone_id in ["", ".", "..", "a/b", "a?x=1", "a#fragment", "a%2fb"] {
+            assert!(broker.dns_read("gaia", "cf", zone_id).await.is_err());
+        }
         assert!(
-            broker("outer", "\"gaia\"")
-                .token_verify("gaia", "cf")
-                .await
-                .is_ok()
+            custody
+                .requests
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
         );
-        assert!(
-            broker("outer", "\"gaia\"")
-                .dns_plan("gaia", "cf", &[], &[])
-                .is_err()
-        );
-        assert!(
-            broker("inner", "\"gaia\"")
-                .dns_plan("gaia", "cf", &[], &[])
-                .is_ok()
-        );
+        assert_eq!(crate::audit::verify(&path).unwrap_or_default(), 7);
+    }
+
+    #[tokio::test]
+    async fn state_principal_and_approval_matrix_is_enforced() {
+        let (null, _, _) = broker("null", "", false);
+        assert!(null.token_verify("gaia", "cf").await.is_err());
+        assert!(null.zones_read("gaia", "cf").await.is_err());
+        assert!(null.dns_read("gaia", "cf", "zone").await.is_err());
+        assert!(null.dns_plan("gaia", "cf", &[], &[]).is_err());
+
+        let (outer, _, _) = broker("outer", "\"gaia\"", false);
+        assert!(outer.token_verify("gaia", "cf").await.is_ok());
+        assert!(outer.zones_read("gaia", "cf").await.is_ok());
+        assert!(outer.dns_read("gaia", "cf", "zone").await.is_ok());
+        assert!(outer.dns_plan("gaia", "cf", &[], &[]).is_err());
+
+        let (inner, _, _) = broker("inner", "\"gaia\"", false);
+        assert!(inner.token_verify("gaia", "cf").await.is_ok());
+        assert!(inner.zones_read("gaia", "cf").await.is_ok());
+        assert!(inner.dns_read("gaia", "cf", "zone").await.is_ok());
+        assert!(inner.dns_plan("gaia", "cf", &[], &[]).is_ok());
+
+        for approval in [false, true] {
+            let requester = if approval { "gaia" } else { "other" };
+            let (refused, _, _) = broker("inner", "\"gaia\"", approval);
+            assert!(refused.token_verify(requester, "cf").await.is_err());
+            assert!(refused.zones_read(requester, "cf").await.is_err());
+            assert!(refused.dns_read(requester, "cf", "zone").await.is_err());
+            assert!(refused.dns_plan(requester, "cf", &[], &[]).is_err());
+        }
+    }
+
+    #[test]
+    fn refused_dns_plan_is_audited() {
+        let (broker, _, path) = broker("outer", "\"gaia\"", false);
+        assert!(broker.dns_plan("gaia", "cf", &[], &[]).is_err());
+        let text = std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{error}"));
+        let entry: AuditEntry =
+            serde_json::from_str(text.trim()).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(entry.operation, Operation::CloudflareDnsPlan.name());
+        assert_eq!(entry.decision, Decision::Refuse);
     }
 }

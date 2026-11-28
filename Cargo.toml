@@ -156,6 +156,7 @@ url = { version = "2.5", features = ["serde"] }
 semver = { version = "1.0", features = ["serde"] }
 
 # OS interfaces
+fs2 = "0.4"
 rustix = "1"
 which = "8"
 flate2 = { version = "1.0", default-features = false, features = ["rust_backend"] }

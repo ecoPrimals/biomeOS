@@ -308,4 +308,106 @@ max_spend_usd = 0
             .unwrap_or_else(|error| match error {});
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
+
+    #[tokio::test]
+    async fn intake_refuses_wrong_host_and_missing_origin() {
+        let server = build(
+            Arc::new(CaptureCustody::default()),
+            policy(),
+            "127.0.0.1:9876".to_owned(),
+        );
+        for (host, origin) in [
+            ("evil.invalid", Some("http://127.0.0.1:9876")),
+            ("127.0.0.1:9876", None),
+        ] {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri(format!("{}/import", server.session_path))
+                .header(HOST, host)
+                .header("content-type", "application/json");
+            if let Some(origin) = origin {
+                request = request.header(ORIGIN, origin);
+            }
+            let response = server
+                .router
+                .clone()
+                .oneshot(
+                    request
+                        .body(Body::from(r#"{"handle":"cf","secret":"secret"}"#))
+                        .unwrap_or_else(|error| panic!("{error}")),
+                )
+                .await
+                .unwrap_or_else(|error| match error {});
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        }
+    }
+
+    #[tokio::test]
+    async fn form_intake_checks_source_and_never_returns_secret() {
+        let custody = Arc::new(CaptureCustody::default());
+        let server = build(custody.clone(), policy(), "127.0.0.1:9876".to_owned());
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("{}/submit", server.session_path))
+            .header(HOST, "127.0.0.1:9876")
+            .header(ORIGIN, "http://127.0.0.1:9876")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from("handle=cf&secret=form-secret"))
+            .unwrap_or_else(|error| panic!("{error}"));
+        let response = server
+            .router
+            .oneshot(request)
+            .await
+            .unwrap_or_else(|error| match error {});
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let body = to_bytes(response.into_body(), BODY_LIMIT)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(!String::from_utf8_lossy(&body).contains("form-secret"));
+        let captured = custody
+            .secret
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(
+            captured.as_ref().map(|value| value.as_str()),
+            Some("form-secret")
+        );
+    }
+
+    #[tokio::test]
+    async fn navigation_requires_host_and_rejects_foreign_origin() {
+        let server = build(
+            Arc::new(CaptureCustody::default()),
+            policy(),
+            "127.0.0.1:9876".to_owned(),
+        );
+        for (host, origin, expected) in [
+            ("127.0.0.1:9876", None, StatusCode::OK),
+            ("evil.invalid", None, StatusCode::FORBIDDEN),
+            (
+                "127.0.0.1:9876",
+                Some("http://evil.invalid"),
+                StatusCode::FORBIDDEN,
+            ),
+        ] {
+            let mut request = Request::builder()
+                .method("GET")
+                .uri(&server.session_path)
+                .header(HOST, host);
+            if let Some(origin) = origin {
+                request = request.header(ORIGIN, origin);
+            }
+            let response = server
+                .router
+                .clone()
+                .oneshot(
+                    request
+                        .body(Body::empty())
+                        .unwrap_or_else(|error| panic!("{error}")),
+                )
+                .await
+                .unwrap_or_else(|error| match error {});
+            assert_eq!(response.status(), expected);
+        }
+    }
 }

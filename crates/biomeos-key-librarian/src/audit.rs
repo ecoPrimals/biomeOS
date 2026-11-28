@@ -3,6 +3,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -17,7 +18,7 @@ pub enum Decision {
 #[serde(deny_unknown_fields)]
 pub struct AuditEntry {
     pub sequence: u64,
-    pub requester: String,
+    pub requester_hash: String,
     pub handle_hash: String,
     pub operation: String,
     pub decision: Decision,
@@ -29,7 +30,7 @@ pub struct AuditEntry {
 #[derive(Serialize)]
 struct HashMaterial<'a> {
     sequence: u64,
-    requester: &'a str,
+    requester_hash: &'a str,
     handle_hash: &'a str,
     operation: &'a str,
     decision: &'a Decision,
@@ -49,34 +50,18 @@ pub enum AuditError {
     BrokenChain { line: usize },
 }
 
-#[derive(Debug)]
-struct LedgerState {
-    sequence: u64,
-    current_hash: String,
-}
-
 pub struct AuditLedger {
     path: PathBuf,
-    state: Mutex<LedgerState>,
+    process_lock: Mutex<()>,
 }
 
 impl AuditLedger {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, AuditError> {
         let path = path.into();
-        let entries = verify_file(&path)?;
-        let state = entries.last().map_or_else(
-            || LedgerState {
-                sequence: 0,
-                current_hash: genesis_hash(),
-            },
-            |entry| LedgerState {
-                sequence: entry.sequence,
-                current_hash: entry.current_hash.clone(),
-            },
-        );
+        verify_file(&path)?;
         Ok(Self {
             path,
-            state: Mutex::new(state),
+            process_lock: Mutex::new(()),
         })
     }
 
@@ -88,39 +73,46 @@ impl AuditLedger {
         decision: Decision,
         provider_status: Option<u16>,
     ) -> Result<AuditEntry, AuditError> {
-        let mut state = self.state.lock().map_err(|_| AuditError::Lock)?;
-        let sequence = state.sequence.saturating_add(1);
+        let _guard = self.process_lock.lock().map_err(|_| AuditError::Lock)?;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(&self.path)?;
+        file.lock_exclusive()?;
+        let entries = verify_reader(BufReader::new(file.try_clone()?))?;
+        let (last_sequence, previous_hash) = entries.last().map_or_else(
+            || (0, genesis_hash()),
+            |entry| (entry.sequence, entry.current_hash.clone()),
+        );
+        let sequence = last_sequence.saturating_add(1);
+        let requester_hash = masked_value(b"requester", requester);
         let handle_hash = blake3::hash(handle.as_bytes()).to_hex().to_string();
         let material = HashMaterial {
             sequence,
-            requester,
+            requester_hash: &requester_hash,
             handle_hash: &handle_hash,
             operation,
             decision: &decision,
             provider_status,
-            previous_hash: &state.current_hash,
+            previous_hash: &previous_hash,
         };
         let current_hash = hash_material(&material)?;
         let entry = AuditEntry {
             sequence,
-            requester: requester.to_owned(),
+            requester_hash,
             handle_hash,
             operation: operation.to_owned(),
             decision,
             provider_status,
-            previous_hash: state.current_hash.clone(),
-            current_hash: current_hash.clone(),
+            previous_hash,
+            current_hash,
         };
         let line = serde_json::to_vec(&entry)?;
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)?;
         file.write_all(&line)?;
         file.write_all(b"\n")?;
         file.sync_all()?;
-        state.sequence = sequence;
-        state.current_hash = current_hash;
+        FileExt::unlock(&file)?;
         Ok(entry)
     }
 }
@@ -135,16 +127,20 @@ fn verify_file(path: &Path) -> Result<Vec<AuditEntry>, AuditError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
     };
+    verify_reader(BufReader::new(file))
+}
+
+fn verify_reader(reader: impl BufRead) -> Result<Vec<AuditEntry>, AuditError> {
     let mut previous = genesis_hash();
     let mut expected_sequence = 1_u64;
     let mut entries = Vec::new();
-    for (index, line) in BufReader::new(file).lines().enumerate() {
+    for (index, line) in reader.lines().enumerate() {
         let line_number = index + 1;
         let line = line?;
         let entry: AuditEntry = serde_json::from_str(&line)?;
         let material = HashMaterial {
             sequence: entry.sequence,
-            requester: &entry.requester,
+            requester_hash: &entry.requester_hash,
             handle_hash: &entry.handle_hash,
             operation: &entry.operation,
             decision: &entry.decision,
@@ -164,6 +160,15 @@ fn verify_file(path: &Path) -> Result<Vec<AuditEntry>, AuditError> {
     Ok(entries)
 }
 
+fn masked_value(domain: &[u8], value: &str) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"biomeos-key-librarian-mask-v1\0");
+    hasher.update(domain);
+    hasher.update(b"\0");
+    hasher.update(value.as_bytes());
+    hasher.finalize().to_hex().to_string()
+}
+
 fn hash_material(material: &HashMaterial<'_>) -> Result<String, serde_json::Error> {
     serde_json::to_vec(material).map(|bytes| blake3::hash(&bytes).to_hex().to_string())
 }
@@ -179,7 +184,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detects_tampering_and_masks_handle() {
+    fn detects_tampering_and_masks_identities() {
         let directory = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
         let path = directory.path().join("audit.jsonl");
         let ledger = AuditLedger::open(&path).unwrap_or_else(|error| panic!("{error}"));
@@ -193,8 +198,41 @@ mod tests {
         assert!(result.is_ok());
         let text = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{error}"));
         assert!(!text.contains("sensitive-handle"));
+        assert!(!text.contains("\"gaia\""));
         let tampered = text.replace("\"provider_status\":200", "\"provider_status\":201");
         std::fs::write(&path, tampered).unwrap_or_else(|error| panic!("{error}"));
         assert!(verify(&path).is_err());
+    }
+
+    #[test]
+    fn separate_ledger_instances_append_one_valid_chain() {
+        let directory = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+        let path = directory.path().join("audit.jsonl");
+        let first =
+            std::sync::Arc::new(AuditLedger::open(&path).unwrap_or_else(|error| panic!("{error}")));
+        let second =
+            std::sync::Arc::new(AuditLedger::open(&path).unwrap_or_else(|error| panic!("{error}")));
+        let threads: Vec<_> = [first, second]
+            .into_iter()
+            .map(|ledger| {
+                std::thread::spawn(move || {
+                    for _ in 0..25 {
+                        ledger
+                            .append(
+                                "gaia",
+                                "cf",
+                                "cloudflare.token.verify",
+                                Decision::Allow,
+                                Some(200),
+                            )
+                            .unwrap_or_else(|error| panic!("{error}"));
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap_or_else(|_| panic!("thread panicked"));
+        }
+        assert_eq!(verify(&path).unwrap_or_default(), 50);
     }
 }

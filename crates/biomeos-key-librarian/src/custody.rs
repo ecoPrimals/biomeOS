@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
-use crate::policy::{HttpMethod, ProviderPolicy};
+use crate::policy::{HttpMethod, ProviderPolicy, provider_path_allowed};
 
 pub type CustodyFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, CustodyError>> + Send + 'a>>;
 
@@ -34,7 +34,7 @@ pub struct ProviderResponse {
     pub body: Vec<u8>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ImportRequest {
     pub handle: String,
     pub secret: Zeroizing<String>,
@@ -225,7 +225,11 @@ impl<S: AuthenticatedSender + 'static> SecretCustody for MemoryCustody<S> {
             if !provider.methods.contains(&request.method) {
                 return Err(CustodyError::Refused("method"));
             }
-            if !provider.paths.iter().any(|path| path == &request.path) {
+            if !provider
+                .paths
+                .iter()
+                .any(|path| provider_path_allowed(path, &request.path))
+            {
                 return Err(CustodyError::Refused("path"));
             }
             self.sender.send(request, authorization).await
@@ -238,6 +242,13 @@ mod tests {
     use super::*;
 
     struct Sender;
+    struct UnavailableTransport;
+
+    impl BearDogTransport for UnavailableTransport {
+        fn call(&self, _request: JsonRpcRequest) -> CustodyFuture<'_, JsonRpcResponse> {
+            Box::pin(async { Err(CustodyError::Unavailable) })
+        }
+    }
 
     impl AuthenticatedSender for Sender {
         fn send(
@@ -309,12 +320,90 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn custody_allows_only_safe_single_segment_templates() {
+        let custody = MemoryCustody::new(Arc::new(Sender));
+        let imported = custody
+            .import(ImportRequest {
+                handle: "cf".to_owned(),
+                secret: Zeroizing::new("secret".to_owned()),
+                provider: ProviderPolicy {
+                    host: "api.cloudflare.com".to_owned(),
+                    methods: vec![HttpMethod::Get],
+                    paths: vec!["/client/v4/zones/{zone_id}/dns_records".to_owned()],
+                },
+            })
+            .await;
+        assert!(imported.is_ok());
+        assert!(
+            custody
+                .send(
+                    "cf".to_owned(),
+                    request(
+                        "api.cloudflare.com",
+                        HttpMethod::Get,
+                        "/client/v4/zones/abc123/dns_records",
+                    ),
+                )
+                .await
+                .is_ok()
+        );
+        for path in [
+            "/client/v4/zones/a/b/dns_records",
+            "/client/v4/zones/../dns_records",
+            "/client/v4/zones/abc123/dns_records?type=A",
+            "/client/v4/zones/abc123/dns_records#fragment",
+        ] {
+            assert!(
+                custody
+                    .send(
+                        "cf".to_owned(),
+                        request("api.cloudflare.com", HttpMethod::Get, path),
+                    )
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
     #[test]
     fn redirect_contract_has_only_deny() {
         assert!(serde_json::from_str::<RedirectPolicy>("\"allow\"").is_err());
         assert_eq!(
             serde_json::to_string(&RedirectPolicy::Deny).unwrap_or_default(),
             "\"deny\""
+        );
+    }
+
+    #[tokio::test]
+    async fn unavailable_beardog_fails_closed() {
+        let custody = BearDogCustody::<UnavailableTransport>::unavailable();
+        assert!(
+            custody
+                .import(ImportRequest {
+                    handle: "cf".to_owned(),
+                    secret: Zeroizing::new("secret".to_owned()),
+                    provider: ProviderPolicy {
+                        host: "api.cloudflare.com".to_owned(),
+                        methods: vec![HttpMethod::Get],
+                        paths: vec!["/client/v4/user/tokens/verify".to_owned()],
+                    },
+                })
+                .await
+                .is_err()
+        );
+        assert!(
+            custody
+                .send(
+                    "cf".to_owned(),
+                    request(
+                        "api.cloudflare.com",
+                        HttpMethod::Get,
+                        "/client/v4/user/tokens/verify",
+                    ),
+                )
+                .await
+                .is_err()
         );
     }
 }
