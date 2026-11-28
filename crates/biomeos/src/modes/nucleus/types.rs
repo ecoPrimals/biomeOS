@@ -218,6 +218,10 @@ pub(crate) fn build_primal_command(
     build_primal_command_with(&config)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "command construction keeps the complete environment contract auditable"
+)]
 pub(crate) fn build_primal_command_with(config: &PrimalCommandConfig<'_>) -> std::process::Command {
     use biomeos_types::defaults::env_vars::socket_env_key;
 
