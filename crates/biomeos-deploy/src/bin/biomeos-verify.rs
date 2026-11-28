@@ -93,14 +93,13 @@ async fn main() -> anyhow::Result<()> {
             if result.is_ok() {
                 println!("🎯 Verification: PASSED ✅\n");
                 std::process::exit(0);
-            } else {
-                println!("🎯 Verification: FAILED ❌\n");
-                println!("💡 Troubleshooting:");
-                println!("   • Check serial log: {}", cli.serial_log.display());
-                println!("   • Ensure VM has sufficient time to boot");
-                println!("   • Verify boot configuration\n");
-                std::process::exit(1);
             }
+            println!("🎯 Verification: FAILED ❌\n");
+            println!("💡 Troubleshooting:");
+            println!("   • Check serial log: {}", cli.serial_log.display());
+            println!("   • Ensure VM has sufficient time to boot");
+            println!("   • Verify boot configuration\n");
+            std::process::exit(1);
         }
         Err(e) => {
             error!("Verification error: {}", e);
