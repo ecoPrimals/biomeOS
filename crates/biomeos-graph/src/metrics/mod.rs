@@ -17,9 +17,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Key-value table for metrics storage
 const METRICS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("metrics");
+static NODE_EXECUTION_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// Returns the exclusive end bound for a prefix range (e.g. "exec:graph:" -> "exec:graph;")
 fn prefix_end(prefix: &str) -> String {
@@ -347,11 +349,12 @@ impl MetricsCollector {
             executed_at: chrono::Utc::now(),
         };
         let key = format!(
-            "node_exec:{}:{}:{}:{}",
+            "node_exec:{}:{}:{}:{}:{}",
             params.graph_name,
             params.node_id,
             params.execution_id,
-            record.executed_at.timestamp_millis()
+            record.executed_at.timestamp_millis(),
+            NODE_EXECUTION_SEQUENCE.fetch_add(1, Ordering::Relaxed)
         );
         let value = serde_json::to_vec(&record).context("Failed to serialize node record")?;
 
