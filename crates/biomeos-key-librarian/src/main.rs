@@ -38,6 +38,12 @@ enum Command {
         listen: SocketAddr,
         #[arg(long, default_value_t = default_custodian_endpoint().to_owned())]
         custodian_endpoint: String,
+        #[arg(long, default_value_t = default_bear_dog_endpoint().to_owned())]
+        bear_dog_endpoint: String,
+        #[arg(long)]
+        principal: String,
+        #[arg(long)]
+        proof_file: PathBuf,
     },
     Custodian {
         #[arg(long, default_value_t = default_custodian_endpoint().to_owned())]
@@ -117,11 +123,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             policy,
             listen,
             custodian_endpoint,
+            bear_dog_endpoint,
+            principal,
+            proof_file,
         } => {
             refuse_non_loopback(listen.ip())?;
             let policy = Arc::new(Policy::from_path(&policy)?);
+            let proof = Zeroizing::new(tokio::fs::read(proof_file).await?);
+            let verified = BearDogAuthenticator::new(local_transport(&bear_dog_endpoint)?)
+                .verify(principal, proof.clone())
+                .await?;
             let transport = local_transport(&custodian_endpoint)?;
-            let custody = Arc::new(BearDogCustody::new(transport));
+            let custody = Arc::new(BearDogCustody::new(transport, verified.authorize(proof)));
             let url = intake::serve(listen, custody, policy).await?;
             println!("Blind Librarian intake: {url}");
             futures::future::pending::<()>().await;
@@ -154,11 +167,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         } => {
             let proof = Zeroizing::new(tokio::fs::read(proof_file).await?);
             let verified = BearDogAuthenticator::new(local_transport(&bear_dog_endpoint)?)
-                .verify(principal, proof)
+                .verify(principal, proof.clone())
                 .await?;
             let broker = Broker::new(
                 Policy::from_path(&policy)?,
-                Arc::new(BearDogCustody::new(local_transport(&custodian_endpoint)?)),
+                Arc::new(BearDogCustody::new(
+                    local_transport(&custodian_endpoint)?,
+                    verified.authorize(proof),
+                )),
                 Arc::new(audit::AuditLedger::open(ledger)?),
             );
             match operation {
@@ -194,8 +210,25 @@ async fn read_dns_records(
 }
 
 fn print_provider_response(response: &biomeos_key_librarian::custody::ProviderResponse) {
-    println!("HTTP {}", response.status);
-    println!("{}", String::from_utf8_lossy(&response.body));
+    let document = serde_json::from_slice::<serde_json::Value>(&response.body).ok();
+    let success = document
+        .as_ref()
+        .and_then(|value| value.get("success"))
+        .and_then(serde_json::Value::as_bool);
+    let result_count = document
+        .as_ref()
+        .and_then(|value| value.get("result"))
+        .and_then(serde_json::Value::as_array)
+        .map(Vec::len);
+    println!(
+        "{}",
+        serde_json::json!({
+            "http_status": response.status,
+            "success": success,
+            "result_count": result_count,
+            "body_bytes": response.body.len(),
+        })
+    );
 }
 
 fn local_transport(endpoint: &str) -> Result<LocalJsonRpcTransport, Box<dyn std::error::Error>> {

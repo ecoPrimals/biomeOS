@@ -88,19 +88,30 @@ pub trait BearDogTransport: Send + Sync {
     fn call(&self, request: JsonRpcRequest) -> CustodyFuture<'_, JsonRpcResponse>;
 }
 
+#[derive(Clone)]
+pub struct CustodyAuthorization {
+    pub(crate) subject: String,
+    pub(crate) proof: Zeroizing<Vec<u8>>,
+}
+
 pub struct BearDogCustody<T> {
     transport: Option<T>,
+    authorization: Option<CustodyAuthorization>,
 }
 
 impl<T> BearDogCustody<T> {
-    pub const fn new(transport: T) -> Self {
+    pub const fn new(transport: T, authorization: CustodyAuthorization) -> Self {
         Self {
             transport: Some(transport),
+            authorization: Some(authorization),
         }
     }
 
     pub const fn unavailable() -> Self {
-        Self { transport: None }
+        Self {
+            transport: None,
+            authorization: None,
+        }
     }
 }
 
@@ -133,7 +144,15 @@ impl<T: BearDogTransport> BearDogCustody<T> {
 impl<T: BearDogTransport> SecretCustody for BearDogCustody<T> {
     fn import(&self, request: ImportRequest) -> CustodyFuture<'_, ()> {
         Box::pin(async move {
+            let authorization = self
+                .authorization
+                .as_ref()
+                .ok_or(CustodyError::Unavailable)?;
             let params = serde_json::json!({
+                "authorization": {
+                    "subject": authorization.subject.as_str(),
+                    "proof": authorization.proof.as_slice(),
+                },
                 "handle": request.handle,
                 "secret": request.secret.as_str(),
                 "provider": request.provider,
@@ -148,10 +167,21 @@ impl<T: BearDogTransport> SecretCustody for BearDogCustody<T> {
         request: ProviderRequest,
     ) -> CustodyFuture<'_, ProviderResponse> {
         Box::pin(async move {
+            let authorization = self
+                .authorization
+                .as_ref()
+                .ok_or(CustodyError::Unavailable)?;
             let result = self
                 .rpc(
                     "custody.provider_send",
-                    serde_json::json!({"handle": handle, "request": request}),
+                    serde_json::json!({
+                        "authorization": {
+                            "subject": authorization.subject.as_str(),
+                            "proof": authorization.proof.as_slice(),
+                        },
+                        "handle": handle,
+                        "request": request,
+                    }),
                 )
                 .await?;
             serde_json::from_value(result)

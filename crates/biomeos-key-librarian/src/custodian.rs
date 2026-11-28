@@ -27,6 +27,7 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_REQUEST: i64 = -32600;
 const INVALID_PARAMS: i64 = -32602;
 const INTERNAL_ERROR: i64 = -32603;
+const UNAUTHORIZED: i64 = -32001;
 const ALLOWED_HOST: &str = "api.cloudflare.com";
 
 pub type IdentityFuture<'a> =
@@ -40,6 +41,7 @@ pub type IdentityFuture<'a> =
 pub struct IdentityVerifyRequest {
     pub subject: String,
     pub proof: Vec<u8>,
+    pub method: String,
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -77,7 +79,7 @@ impl<T: BearDogTransport> IdentityVerifier for BearDogIdentityVerifier<T> {
                     method: "auth.verify_ionic".to_owned(),
                     params: serde_json::json!({
                         "token": token.as_str(),
-                        "method": "custody.provider_send",
+                        "method": request.method,
                     }),
                 })
                 .await
@@ -142,6 +144,15 @@ where
             Ok(params) => params,
             Err(_) => return rpc_error(id, INVALID_PARAMS, "invalid params"),
         };
+        if !self
+            .authorized(params.authorization, "custody.import")
+            .await
+        {
+            return rpc_error(id, UNAUTHORIZED, "unauthorized");
+        }
+        if !valid_import_provider(&params.provider) {
+            return rpc_error(id, INVALID_PARAMS, "invalid provider policy");
+        }
         let request = ImportRequest {
             handle: params.handle,
             secret: Zeroizing::new(params.secret),
@@ -158,6 +169,12 @@ where
             Ok(params) => params,
             Err(_) => return rpc_error(id, INVALID_PARAMS, "invalid params"),
         };
+        if !self
+            .authorized(params.authorization, "custody.provider_send")
+            .await
+        {
+            return rpc_error(id, UNAUTHORIZED, "unauthorized");
+        }
         match self.custody.send(params.handle, params.request).await {
             Ok(response) => match serde_json::to_value(response) {
                 Ok(value) => rpc_result(id, value),
@@ -180,11 +197,30 @@ where
             Err(_) => rpc_error(id, INTERNAL_ERROR, "identity operation failed"),
         }
     }
+
+    async fn authorized(&self, authorization: RpcAuthorization, method: &str) -> bool {
+        self.identity
+            .verify(IdentityVerifyRequest {
+                subject: authorization.subject,
+                proof: authorization.proof,
+                method: method.to_owned(),
+            })
+            .await
+            .is_ok_and(|verification| verification.verified)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RpcAuthorization {
+    subject: String,
+    proof: Vec<u8>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ImportParams {
+    authorization: RpcAuthorization,
     handle: String,
     secret: String,
     provider: ProviderPolicy,
@@ -193,6 +229,7 @@ struct ImportParams {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProviderSendParams {
+    authorization: RpcAuthorization,
     handle: String,
     request: ProviderRequest,
 }
@@ -216,6 +253,20 @@ fn rpc_error(id: u64, code: i64, message: &'static str) -> JsonRpcResponse {
             message: message.to_owned(),
         }),
     }
+}
+
+fn valid_import_provider(provider: &ProviderPolicy) -> bool {
+    provider.host == ALLOWED_HOST
+        && provider.methods == [HttpMethod::Get]
+        && !provider.paths.is_empty()
+        && provider.paths.iter().all(|path| {
+            matches!(
+                path.as_str(),
+                "/client/v4/user/tokens/verify"
+                    | "/client/v4/zones"
+                    | "/client/v4/zones/{zone_id}/dns_records"
+            )
+        })
 }
 
 #[derive(Clone)]
@@ -382,6 +433,58 @@ fn mask_all(body: &mut Vec<u8>, needle: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct DenyVerifier;
+    struct NeverCustody;
+
+    impl IdentityVerifier for DenyVerifier {
+        fn verify(&self, _request: IdentityVerifyRequest) -> IdentityFuture<'_> {
+            Box::pin(async { Ok(IdentityVerification { verified: false }) })
+        }
+    }
+
+    impl SecretCustody for NeverCustody {
+        fn import(&self, _request: ImportRequest) -> CustodyFuture<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn send(
+            &self,
+            _handle: String,
+            _request: ProviderRequest,
+        ) -> CustodyFuture<'_, ProviderResponse> {
+            Box::pin(async {
+                Ok(ProviderResponse {
+                    status: 500,
+                    body: Vec::new(),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn custody_rpc_refuses_unverified_callers() {
+        let handler = CustodianHandler::new(Arc::new(NeverCustody), Arc::new(DenyVerifier));
+        let response = handler
+            .handle(JsonRpcRequest {
+                jsonrpc: JSONRPC_VERSION.to_owned(),
+                id: 7,
+                method: "custody.provider_send".to_owned(),
+                params: serde_json::json!({
+                    "authorization": {"subject": "attacker", "proof": [1, 2, 3]},
+                    "handle": "cloudflare-primary",
+                    "request": {
+                        "host": ALLOWED_HOST,
+                        "method": "GET",
+                        "path": "/client/v4/zones",
+                        "body": null,
+                        "redirect": "deny"
+                    }
+                }),
+            })
+            .await;
+        assert_eq!(response.error.map(|error| error.code), Some(UNAUTHORIZED));
+    }
 
     #[test]
     fn masks_bearer_and_bare_token() {

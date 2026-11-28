@@ -15,7 +15,7 @@ use serde::Deserialize;
 use zeroize::Zeroizing;
 
 use crate::custody::{ImportRequest, SecretCustody};
-use crate::policy::Policy;
+use crate::policy::{CapabilityState, Policy};
 
 const BODY_LIMIT: usize = 16 * 1024;
 
@@ -146,6 +146,9 @@ async fn import_payload<C: SecretCustody>(
     let Some(handle_policy) = state.policy.handle(&payload.handle) else {
         return (StatusCode::BAD_REQUEST, "invalid handle").into_response();
     };
+    if handle_policy.state != CapabilityState::Null {
+        return (StatusCode::CONFLICT, "handle must be null before import").into_response();
+    }
     let request = ImportRequest {
         handle: payload.handle,
         secret: payload.secret,

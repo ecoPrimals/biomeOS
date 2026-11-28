@@ -2,6 +2,7 @@
 
 use zeroize::Zeroizing;
 
+use crate::custody::CustodyAuthorization;
 use crate::custody::{BearDogTransport, CustodyError, JsonRpcRequest, JsonRpcResponse};
 
 /// A principal whose proof BearDog accepted.
@@ -15,6 +16,13 @@ pub struct VerifiedPrincipal {
 impl VerifiedPrincipal {
     pub(crate) fn as_str(&self) -> &str {
         &self.name
+    }
+
+    pub fn authorize(&self, proof: Zeroizing<Vec<u8>>) -> CustodyAuthorization {
+        CustodyAuthorization {
+            subject: self.name.clone(),
+            proof,
+        }
     }
 
     #[cfg(test)]
@@ -50,10 +58,10 @@ impl<T: BearDogTransport> BearDogAuthenticator<T> {
             .call(JsonRpcRequest {
                 jsonrpc: "2.0".to_owned(),
                 id: 0,
-                method: "identity.verify".to_owned(),
+                method: "auth.verify_ionic".to_owned(),
                 params: serde_json::json!({
-                    "subject": claimed_principal.as_str(),
-                    "proof": proof.as_slice(),
+                    "token": String::from_utf8_lossy(proof.as_slice()),
+                    "method": "custody.provider_send",
                 }),
             })
             .await?;
@@ -68,10 +76,13 @@ fn verified_principal(
     if let Some(error) = response.error {
         return Err(CustodyError::Protocol(error.message));
     }
-    let verified = response
-        .result
-        .and_then(|value| value.get("verified").and_then(serde_json::Value::as_bool))
-        .unwrap_or(false);
+    let result = response.result.ok_or(CustodyError::Refused("identity"))?;
+    let verified = result.get("valid").and_then(serde_json::Value::as_bool) == Some(true)
+        && result.get("scope_ok").and_then(serde_json::Value::as_bool) == Some(true)
+        && result
+            .pointer("/claims/sub")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|subject| subject == claimed_principal);
     if !verified {
         return Err(CustodyError::Refused("identity"));
     }
@@ -91,12 +102,16 @@ mod tests {
 
     impl BearDogTransport for Transport {
         fn call(&self, request: JsonRpcRequest) -> CustodyFuture<'_, JsonRpcResponse> {
-            let verified = self.verified && request.method == "identity.verify";
+            let verified = self.verified && request.method == "auth.verify_ionic";
             Box::pin(async move {
                 Ok(JsonRpcResponse {
                     jsonrpc: "2.0".to_owned(),
                     id: 1,
-                    result: Some(serde_json::json!({"verified": verified})),
+                    result: Some(serde_json::json!({
+                        "valid": verified,
+                        "scope_ok": verified,
+                        "claims": {"sub": "gaia"},
+                    })),
                     error: None::<JsonRpcError>,
                 })
             })
