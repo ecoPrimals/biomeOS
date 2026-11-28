@@ -429,7 +429,7 @@ mod tests {
     fn test_capability_taxonomy_to_string_for_songbird() {
         let cap = CapabilityTaxonomy::Discovery;
         let s = cap.to_string();
-        assert!(!s.is_empty());
+        assert_ne!(s, "");
     }
 
     #[tokio::test]

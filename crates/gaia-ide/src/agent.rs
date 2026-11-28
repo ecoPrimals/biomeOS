@@ -274,6 +274,10 @@ async fn send(socket: &mut WebSocket, event: &Value) -> Result<(), axum::Error> 
 }
 
 /// Answer one question, using tools as the model asks for them.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the agent loop keeps one auditable conversation state machine"
+)]
 async fn run(
     state: &AppState,
     convo: &mut Convo,
