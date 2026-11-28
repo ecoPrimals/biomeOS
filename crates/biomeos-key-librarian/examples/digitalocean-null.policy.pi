@@ -1,0 +1,24 @@
+# gaia-capability-policy/v1
+schema = "gaia.capability-policy/v1"
+
+[[handles]]
+handle = "digitalocean-canary"
+state = "null"
+principals = []
+operations = [
+  "digitalocean.droplets.read",
+  "digitalocean.droplet.plan",
+]
+
+[handles.provider]
+host = "api.digitalocean.com"
+methods = ["GET"]
+paths = ["/v2/droplets"]
+
+[handles.approvals]
+required = false
+
+[handles.budget]
+max_spend_usd = 40
+allowed_regions = ["nyc3"]
+allowed_sizes = ["s-1vcpu-1gb"]

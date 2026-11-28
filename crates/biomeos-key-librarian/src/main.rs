@@ -15,7 +15,7 @@ use biomeos_key_librarian::ipc::{
     IpcConfig, LocalEndpoint, LocalJsonRpcTransport, serve_custodian,
 };
 use biomeos_key_librarian::policy::Policy;
-use biomeos_key_librarian::vps::VpsServerSpec;
+use biomeos_key_librarian::vps::{VpsDeploymentSpec, VpsProvider};
 use clap::{Parser, Subcommand};
 use zeroize::Zeroizing;
 
@@ -88,7 +88,55 @@ enum Command {
         #[arg(long)]
         proof_file: PathBuf,
         #[command(subcommand)]
-        operation: HetznerCommand,
+        operation: VpsCommand,
+    },
+    DigitalOcean {
+        #[arg(long)]
+        policy: PathBuf,
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long, default_value_t = default_custodian_endpoint().to_owned())]
+        custodian_endpoint: String,
+        #[arg(long, default_value_t = default_bear_dog_endpoint().to_owned())]
+        bear_dog_endpoint: String,
+        #[arg(long)]
+        principal: String,
+        #[arg(long)]
+        proof_file: PathBuf,
+        #[command(subcommand)]
+        operation: VpsCommand,
+    },
+    Vultr {
+        #[arg(long)]
+        policy: PathBuf,
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long, default_value_t = default_custodian_endpoint().to_owned())]
+        custodian_endpoint: String,
+        #[arg(long, default_value_t = default_bear_dog_endpoint().to_owned())]
+        bear_dog_endpoint: String,
+        #[arg(long)]
+        principal: String,
+        #[arg(long)]
+        proof_file: PathBuf,
+        #[command(subcommand)]
+        operation: VpsCommand,
+    },
+    Ovh {
+        #[arg(long)]
+        policy: PathBuf,
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long, default_value_t = default_custodian_endpoint().to_owned())]
+        custodian_endpoint: String,
+        #[arg(long, default_value_t = default_bear_dog_endpoint().to_owned())]
+        bear_dog_endpoint: String,
+        #[arg(long)]
+        principal: String,
+        #[arg(long)]
+        proof_file: PathBuf,
+        #[command(subcommand)]
+        operation: VpsCommand,
     },
     Ledger {
         #[command(subcommand)]
@@ -126,9 +174,21 @@ enum CloudflareCommand {
 }
 
 #[derive(Debug, Subcommand)]
-enum HetznerCommand {
-    ServersRead { handle: String },
-    ServerPlan { handle: String, spec: PathBuf },
+enum VpsCommand {
+    #[command(
+        visible_alias = "servers-read",
+        visible_alias = "droplets-read",
+        visible_alias = "instances-read",
+        visible_alias = "vps-read"
+    )]
+    InventoryRead { handle: String },
+    #[command(
+        visible_alias = "server-plan",
+        visible_alias = "droplet-plan",
+        visible_alias = "instance-plan",
+        visible_alias = "vps-plan"
+    )]
+    DeploymentPlan { handle: String, spec: PathBuf },
 }
 
 #[tokio::main]
@@ -195,6 +255,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             )
             .await?;
         }
+        command @ (Command::Hetzner { .. }
+        | Command::DigitalOcean { .. }
+        | Command::Vultr { .. }
+        | Command::Ovh { .. }) => run_vps_command(command).await?,
+    }
+    Ok(())
+}
+
+async fn run_vps_command(command: Command) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let (provider, policy, ledger, custodian, bear_dog, principal, proof, operation) = match command
+    {
         Command::Hetzner {
             policy,
             ledger,
@@ -203,20 +274,76 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             principal,
             proof_file,
             operation,
-        } => {
-            run_hetzner(
-                policy,
-                ledger,
-                custodian_endpoint,
-                bear_dog_endpoint,
-                principal,
-                proof_file,
-                operation,
-            )
-            .await?;
-        }
-    }
-    Ok(())
+        } => (
+            VpsProvider::Hetzner,
+            policy,
+            ledger,
+            custodian_endpoint,
+            bear_dog_endpoint,
+            principal,
+            proof_file,
+            operation,
+        ),
+        Command::DigitalOcean {
+            policy,
+            ledger,
+            custodian_endpoint,
+            bear_dog_endpoint,
+            principal,
+            proof_file,
+            operation,
+        } => (
+            VpsProvider::DigitalOcean,
+            policy,
+            ledger,
+            custodian_endpoint,
+            bear_dog_endpoint,
+            principal,
+            proof_file,
+            operation,
+        ),
+        Command::Vultr {
+            policy,
+            ledger,
+            custodian_endpoint,
+            bear_dog_endpoint,
+            principal,
+            proof_file,
+            operation,
+        } => (
+            VpsProvider::Vultr,
+            policy,
+            ledger,
+            custodian_endpoint,
+            bear_dog_endpoint,
+            principal,
+            proof_file,
+            operation,
+        ),
+        Command::Ovh {
+            policy,
+            ledger,
+            custodian_endpoint,
+            bear_dog_endpoint,
+            principal,
+            proof_file,
+            operation,
+        } => (
+            VpsProvider::Ovh,
+            policy,
+            ledger,
+            custodian_endpoint,
+            bear_dog_endpoint,
+            principal,
+            proof_file,
+            operation,
+        ),
+        _ => return Err("not a VPS command".into()),
+    };
+    run_vps(
+        provider, policy, ledger, custodian, bear_dog, principal, proof, operation,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -266,14 +393,15 @@ async fn run_cloudflare(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_hetzner(
+async fn run_vps(
+    provider: VpsProvider,
     policy: PathBuf,
     ledger: PathBuf,
     custodian_endpoint: String,
     bear_dog_endpoint: String,
     principal: String,
     proof_file: PathBuf,
-    operation: HetznerCommand,
+    operation: VpsCommand,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let proof = Zeroizing::new(tokio::fs::read(proof_file).await?);
     let verified = BearDogAuthenticator::new(local_transport(&bear_dog_endpoint)?)
@@ -288,12 +416,29 @@ async fn run_hetzner(
         Arc::new(audit::AuditLedger::open(ledger)?),
     );
     match operation {
-        HetznerCommand::ServersRead { handle } => {
-            print_provider_response(&broker.hetzner_servers_read(&verified, &handle).await?);
+        VpsCommand::InventoryRead { handle } => {
+            let response = match provider {
+                VpsProvider::Hetzner => broker.hetzner_servers_read(&verified, &handle).await?,
+                VpsProvider::DigitalOcean => {
+                    broker
+                        .digitalocean_droplets_read(&verified, &handle)
+                        .await?
+                }
+                VpsProvider::Vultr => broker.vultr_instances_read(&verified, &handle).await?,
+                VpsProvider::Ovh => broker.ovh_vps_read(&verified, &handle).await?,
+            };
+            print_provider_response(&response);
         }
-        HetznerCommand::ServerPlan { handle, spec } => {
-            let spec: VpsServerSpec = serde_json::from_slice(&tokio::fs::read(spec).await?)?;
-            let plan = broker.hetzner_server_plan(&verified, &handle, spec)?;
+        VpsCommand::DeploymentPlan { handle, spec } => {
+            let spec: VpsDeploymentSpec = serde_json::from_slice(&tokio::fs::read(spec).await?)?;
+            let plan = match provider {
+                VpsProvider::Hetzner => broker.hetzner_server_plan(&verified, &handle, spec)?,
+                VpsProvider::DigitalOcean => {
+                    broker.digitalocean_droplet_plan(&verified, &handle, spec)?
+                }
+                VpsProvider::Vultr => broker.vultr_instance_plan(&verified, &handle, spec)?,
+                VpsProvider::Ovh => broker.ovh_vps_plan(&verified, &handle, spec)?,
+            };
             println!("{}", serde_json::to_string_pretty(&plan)?);
         }
     }

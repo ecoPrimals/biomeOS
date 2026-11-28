@@ -22,8 +22,9 @@ use crate::custody::{
     RedirectPolicy, SecretCustody,
 };
 use crate::policy::{
-    CapabilityState, DNS_READ_PATH_TEMPLATE, HETZNER_SERVERS_PATH, HttpMethod, Operation, Policy,
-    ProviderPolicy, TOKEN_VERIFY_PATH, ZONES_READ_PATH, provider_path_allowed,
+    CapabilityState, DIGITALOCEAN_DROPLETS_PATH, DNS_READ_PATH_TEMPLATE, HETZNER_SERVERS_PATH,
+    HttpMethod, OVH_VPS_PATH, Operation, Policy, ProviderPolicy, TOKEN_VERIFY_PATH,
+    VULTR_INSTANCES_PATH, ZONES_READ_PATH, provider_path_allowed,
 };
 
 const JSONRPC_VERSION: &str = "2.0";
@@ -34,6 +35,9 @@ const INTERNAL_ERROR: i64 = -32603;
 const UNAUTHORIZED: i64 = -32001;
 const CLOUDFLARE_HOST: &str = "api.cloudflare.com";
 const HETZNER_HOST: &str = "api.hetzner.cloud";
+const DIGITALOCEAN_HOST: &str = "api.digitalocean.com";
+const VULTR_HOST: &str = "api.vultr.com";
+const OVH_HOST: &str = "eu.api.ovh.com";
 
 pub type IdentityFuture<'a> =
     Pin<Box<dyn Future<Output = Result<IdentityVerification, CustodianError>> + Send + 'a>>;
@@ -362,6 +366,9 @@ fn valid_import_provider(provider: &ProviderPolicy) -> bool {
             )
         }),
         HETZNER_HOST => provider.paths == [HETZNER_SERVERS_PATH],
+        DIGITALOCEAN_HOST => provider.paths == [DIGITALOCEAN_DROPLETS_PATH],
+        VULTR_HOST => provider.paths == [VULTR_INSTANCES_PATH],
+        OVH_HOST => provider.paths == [OVH_VPS_PATH],
         _ => false,
     }
 }
@@ -377,6 +384,11 @@ fn operation_for_request(request: &ProviderRequest) -> Option<Operation> {
             Some(Operation::CloudflareDnsRead)
         }
         (HETZNER_HOST, HETZNER_SERVERS_PATH) => Some(Operation::HetznerServersRead),
+        (DIGITALOCEAN_HOST, DIGITALOCEAN_DROPLETS_PATH) => {
+            Some(Operation::DigitalOceanDropletsRead)
+        }
+        (VULTR_HOST, VULTR_INSTANCES_PATH) => Some(Operation::VultrInstancesRead),
+        (OVH_HOST, OVH_VPS_PATH) => Some(Operation::OvhVpsRead),
         _ => None,
     }
 }
@@ -510,8 +522,10 @@ impl AuthenticatedSender for CloudflareHttpSender {
 }
 
 fn validate_provider_request(request: &ProviderRequest) -> Result<(), CustodianError> {
-    if !matches!(request.host.as_str(), CLOUDFLARE_HOST | HETZNER_HOST)
-        || request.method != HttpMethod::Get
+    if !matches!(
+        request.host.as_str(),
+        CLOUDFLARE_HOST | HETZNER_HOST | DIGITALOCEAN_HOST | VULTR_HOST | OVH_HOST
+    ) || request.method != HttpMethod::Get
         || request.body.is_some()
         || request.redirect != RedirectPolicy::Deny
         || !request.path.starts_with('/')
@@ -520,6 +534,7 @@ fn validate_provider_request(request: &ProviderRequest) -> Result<(), CustodianE
             .path
             .chars()
             .any(|character| matches!(character, '?' | '#' | '\r' | '\n'))
+        || operation_for_request(request).is_none()
     {
         return Err(CustodianError::Refused);
     }
@@ -646,5 +661,40 @@ max_spend_usd = 0
         request.method = HttpMethod::Get;
         request.path = "//evil.invalid/path".to_owned();
         assert!(validate_provider_request(&request).is_err());
+    }
+
+    #[test]
+    fn vps_boundaries_allow_only_exact_inventory_routes() {
+        for (host, path, operation) in [
+            (
+                HETZNER_HOST,
+                HETZNER_SERVERS_PATH,
+                Operation::HetznerServersRead,
+            ),
+            (
+                DIGITALOCEAN_HOST,
+                DIGITALOCEAN_DROPLETS_PATH,
+                Operation::DigitalOceanDropletsRead,
+            ),
+            (
+                VULTR_HOST,
+                VULTR_INSTANCES_PATH,
+                Operation::VultrInstancesRead,
+            ),
+            (OVH_HOST, OVH_VPS_PATH, Operation::OvhVpsRead),
+        ] {
+            let request = ProviderRequest {
+                host: host.to_owned(),
+                method: HttpMethod::Get,
+                path: path.to_owned(),
+                body: None,
+                redirect: RedirectPolicy::Deny,
+            };
+            assert_eq!(operation_for_request(&request), Some(operation));
+            assert!(validate_provider_request(&request).is_ok());
+            let mut generic = request;
+            generic.path = "/v1/generic".to_owned();
+            assert!(validate_provider_request(&generic).is_err());
+        }
     }
 }

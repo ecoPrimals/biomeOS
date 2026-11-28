@@ -1,0 +1,24 @@
+# gaia-capability-policy/v1
+schema = "gaia.capability-policy/v1"
+
+[[handles]]
+handle = "vultr-canary"
+state = "null"
+principals = []
+operations = [
+  "vultr.instances.read",
+  "vultr.instance.plan",
+]
+
+[handles.provider]
+host = "api.vultr.com"
+methods = ["GET"]
+paths = ["/v2/instances"]
+
+[handles.approvals]
+required = false
+
+[handles.budget]
+max_spend_usd = 40
+allowed_regions = ["ewr"]
+allowed_sizes = ["vc2-1c-1gb"]

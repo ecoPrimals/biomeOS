@@ -9,10 +9,13 @@ use crate::custody::{
 };
 use crate::identity::VerifiedPrincipal;
 use crate::policy::{
-    CapabilityState, HETZNER_SERVERS_PATH, HttpMethod, Operation, Policy, TOKEN_VERIFY_PATH,
-    ZONES_READ_PATH, valid_zone_id,
+    CapabilityState, DIGITALOCEAN_DROPLETS_PATH, HETZNER_SERVERS_PATH, HttpMethod, OVH_VPS_PATH,
+    Operation, Policy, TOKEN_VERIFY_PATH, VULTR_INSTANCES_PATH, ZONES_READ_PATH, valid_zone_id,
 };
-use crate::vps::{VpsServerPlan, VpsServerSpec, plan_hetzner_server};
+use crate::vps::{
+    VpsDeploymentPlan, VpsDeploymentSpec, VpsProvider, VpsServerPlan, VpsServerSpec,
+    plan_existing_node,
+};
 
 #[derive(Debug, Error)]
 pub enum BrokerError {
@@ -119,13 +122,8 @@ impl<C: SecretCustody> Broker<C> {
         requester: &VerifiedPrincipal,
         handle: &str,
     ) -> Result<ProviderResponse, BrokerError> {
-        self.read(
-            requester,
-            handle,
-            Operation::HetznerServersRead,
-            HETZNER_SERVERS_PATH.to_owned(),
-        )
-        .await
+        self.vps_inventory_read(requester, handle, VpsProvider::Hetzner)
+            .await
     }
 
     pub fn hetzner_server_plan(
@@ -134,27 +132,113 @@ impl<C: SecretCustody> Broker<C> {
         handle: &str,
         spec: VpsServerSpec,
     ) -> Result<VpsServerPlan, BrokerError> {
+        self.existing_node_deployment_plan(requester, handle, VpsProvider::Hetzner, spec)
+    }
+
+    pub async fn digitalocean_droplets_read(
+        &self,
+        requester: &VerifiedPrincipal,
+        handle: &str,
+    ) -> Result<ProviderResponse, BrokerError> {
+        self.vps_inventory_read(requester, handle, VpsProvider::DigitalOcean)
+            .await
+    }
+
+    pub fn digitalocean_droplet_plan(
+        &self,
+        requester: &VerifiedPrincipal,
+        handle: &str,
+        spec: VpsDeploymentSpec,
+    ) -> Result<VpsDeploymentPlan, BrokerError> {
+        self.existing_node_deployment_plan(requester, handle, VpsProvider::DigitalOcean, spec)
+    }
+
+    pub async fn vultr_instances_read(
+        &self,
+        requester: &VerifiedPrincipal,
+        handle: &str,
+    ) -> Result<ProviderResponse, BrokerError> {
+        self.vps_inventory_read(requester, handle, VpsProvider::Vultr)
+            .await
+    }
+
+    pub fn vultr_instance_plan(
+        &self,
+        requester: &VerifiedPrincipal,
+        handle: &str,
+        spec: VpsDeploymentSpec,
+    ) -> Result<VpsDeploymentPlan, BrokerError> {
+        self.existing_node_deployment_plan(requester, handle, VpsProvider::Vultr, spec)
+    }
+
+    pub async fn ovh_vps_read(
+        &self,
+        requester: &VerifiedPrincipal,
+        handle: &str,
+    ) -> Result<ProviderResponse, BrokerError> {
+        self.vps_inventory_read(requester, handle, VpsProvider::Ovh)
+            .await
+    }
+
+    pub fn ovh_vps_plan(
+        &self,
+        requester: &VerifiedPrincipal,
+        handle: &str,
+        spec: VpsDeploymentSpec,
+    ) -> Result<VpsDeploymentPlan, BrokerError> {
+        self.existing_node_deployment_plan(requester, handle, VpsProvider::Ovh, spec)
+    }
+
+    /// Typed inventory operation: callers choose a provider enum, never a URL.
+    pub async fn vps_inventory_read(
+        &self,
+        requester: &VerifiedPrincipal,
+        handle: &str,
+        provider: VpsProvider,
+    ) -> Result<ProviderResponse, BrokerError> {
+        let (operation, path) = match provider {
+            VpsProvider::Hetzner => (Operation::HetznerServersRead, HETZNER_SERVERS_PATH),
+            VpsProvider::DigitalOcean => (
+                Operation::DigitalOceanDropletsRead,
+                DIGITALOCEAN_DROPLETS_PATH,
+            ),
+            VpsProvider::Vultr => (Operation::VultrInstancesRead, VULTR_INSTANCES_PATH),
+            VpsProvider::Ovh => (Operation::OvhVpsRead, OVH_VPS_PATH),
+        };
+        self.read(requester, handle, operation, path.to_owned())
+            .await
+    }
+
+    /// Produces a plan for an existing node. There is deliberately no apply API.
+    pub fn existing_node_deployment_plan(
+        &self,
+        requester: &VerifiedPrincipal,
+        handle: &str,
+        provider: VpsProvider,
+        spec: VpsDeploymentSpec,
+    ) -> Result<VpsDeploymentPlan, BrokerError> {
+        let operation = match provider {
+            VpsProvider::Hetzner => Operation::HetznerServerPlan,
+            VpsProvider::DigitalOcean => Operation::DigitalOceanDropletPlan,
+            VpsProvider::Vultr => Operation::VultrInstancePlan,
+            VpsProvider::Ovh => Operation::OvhVpsPlan,
+        };
         if self
-            .authorize(
-                requester,
-                handle,
-                Operation::HetznerServerPlan,
-                CapabilityState::Inner,
-            )
+            .authorize(requester, handle, operation, CapabilityState::Inner)
             .is_err()
         {
-            return self.refuse(requester, handle, Operation::HetznerServerPlan);
+            return self.refuse(requester, handle, operation);
         }
         let Some(item) = self.policy.handle(handle) else {
-            return self.refuse(requester, handle, Operation::HetznerServerPlan);
+            return self.refuse(requester, handle, operation);
         };
-        let Ok(plan) = plan_hetzner_server(spec, &item.budget) else {
-            return self.refuse(requester, handle, Operation::HetznerServerPlan);
+        let Ok(plan) = plan_existing_node(provider, spec, &item.budget) else {
+            return self.refuse(requester, handle, operation);
         };
         self.audit.append(
             requester.as_str(),
             handle,
-            Operation::HetznerServerPlan.name(),
+            operation.name(),
             Decision::Allow,
             None,
         )?;
@@ -377,6 +461,162 @@ max_spend_usd = 0
             requests
                 .iter()
                 .all(|request| request.method == HttpMethod::Get)
+        );
+    }
+
+    fn vps_broker(
+        prefix: &str,
+        inventory: &str,
+        plan: &str,
+        host: &str,
+        path: &str,
+        approval: bool,
+    ) -> (
+        Broker<CaptureCustody>,
+        Arc<CaptureCustody>,
+        std::path::PathBuf,
+    ) {
+        let source = format!(
+            r#"# gaia-capability-policy/v1
+schema = "gaia.capability-policy/v1"
+[[handles]]
+handle = "vps"
+state = "inner"
+principals = ["gaia"]
+operations = ["{prefix}.{inventory}.read", "{prefix}.{plan}.plan"]
+[handles.provider]
+host = "{host}"
+methods = ["GET"]
+paths = ["{path}"]
+[handles.approvals]
+required = {approval}
+[handles.budget]
+max_spend_usd = 20
+allowed_regions = ["region"]
+allowed_sizes = ["size"]
+"#
+        );
+        let policy = Policy::parse(&source).unwrap_or_else(|error| panic!("{error}"));
+        let directory = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+        let ledger = directory.keep().join("audit.jsonl");
+        let audit = AuditLedger::open(&ledger).unwrap_or_else(|error| panic!("{error}"));
+        let custody = Arc::new(CaptureCustody::default());
+        (
+            Broker::new(policy, Arc::clone(&custody), Arc::new(audit)),
+            custody,
+            ledger,
+        )
+    }
+
+    fn deployment_spec() -> VpsDeploymentSpec {
+        VpsDeploymentSpec {
+            node_id: "existing-123".to_owned(),
+            region: "region".to_owned(),
+            server_type: "size".to_owned(),
+            estimated_monthly_usd: 10,
+        }
+    }
+
+    #[tokio::test]
+    async fn all_vps_providers_use_exact_read_boundaries_and_plan_existing_nodes() {
+        let gaia = VerifiedPrincipal::for_test("gaia");
+        for (provider, inventory, plan_name, host, path) in [
+            (
+                VpsProvider::Hetzner,
+                "servers",
+                "server",
+                "api.hetzner.cloud",
+                HETZNER_SERVERS_PATH,
+            ),
+            (
+                VpsProvider::DigitalOcean,
+                "droplets",
+                "droplet",
+                "api.digitalocean.com",
+                DIGITALOCEAN_DROPLETS_PATH,
+            ),
+            (
+                VpsProvider::Vultr,
+                "instances",
+                "instance",
+                "api.vultr.com",
+                VULTR_INSTANCES_PATH,
+            ),
+            (
+                VpsProvider::Ovh,
+                "vps",
+                "vps",
+                "eu.api.ovh.com",
+                OVH_VPS_PATH,
+            ),
+        ] {
+            let (broker, custody, ledger) =
+                vps_broker(provider.name(), inventory, plan_name, host, path, false);
+            let read = match provider {
+                VpsProvider::Hetzner => broker.hetzner_servers_read(&gaia, "vps").await,
+                VpsProvider::DigitalOcean => broker.digitalocean_droplets_read(&gaia, "vps").await,
+                VpsProvider::Vultr => broker.vultr_instances_read(&gaia, "vps").await,
+                VpsProvider::Ovh => broker.ovh_vps_read(&gaia, "vps").await,
+            };
+            assert!(read.is_ok());
+            let plan = match provider {
+                VpsProvider::Hetzner => broker.hetzner_server_plan(&gaia, "vps", deployment_spec()),
+                VpsProvider::DigitalOcean => {
+                    broker.digitalocean_droplet_plan(&gaia, "vps", deployment_spec())
+                }
+                VpsProvider::Vultr => broker.vultr_instance_plan(&gaia, "vps", deployment_spec()),
+                VpsProvider::Ovh => broker.ovh_vps_plan(&gaia, "vps", deployment_spec()),
+            }
+            .unwrap_or_else(|error| panic!("{error}"));
+            assert_eq!(plan.provider, provider.name());
+            assert!(!plan.apply_supported);
+            let requests = custody
+                .requests
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert_eq!(
+                requests.as_slice(),
+                [ProviderRequest {
+                    host: host.to_owned(),
+                    method: HttpMethod::Get,
+                    path: path.to_owned(),
+                    body: None,
+                    redirect: RedirectPolicy::Deny,
+                }]
+            );
+            assert_eq!(crate::audit::verify(&ledger).unwrap_or_default(), 2);
+        }
+    }
+
+    #[test]
+    fn vps_budget_and_approval_refusals_are_audited() {
+        let gaia = VerifiedPrincipal::for_test("gaia");
+        let (broker, _, ledger) = vps_broker(
+            "vultr",
+            "instances",
+            "instance",
+            "api.vultr.com",
+            VULTR_INSTANCES_PATH,
+            false,
+        );
+        let mut too_expensive = deployment_spec();
+        too_expensive.estimated_monthly_usd = 21;
+        assert!(
+            broker
+                .vultr_instance_plan(&gaia, "vps", too_expensive)
+                .is_err()
+        );
+        let (approval, _, approval_ledger) =
+            vps_broker("ovh", "vps", "vps", "eu.api.ovh.com", OVH_VPS_PATH, true);
+        assert!(
+            approval
+                .ovh_vps_plan(&gaia, "vps", deployment_spec())
+                .is_err()
+        );
+        assert_eq!(crate::audit::verify(&ledger).unwrap_or_default(), 1);
+        assert_eq!(
+            crate::audit::verify(&approval_ledger).unwrap_or_default(),
+            1
         );
     }
 
