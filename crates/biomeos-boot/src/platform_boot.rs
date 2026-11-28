@@ -139,17 +139,19 @@ mod tests {
 
     #[test]
     fn is_executable_checks_mode_bits() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
         let file = dir.path().join("test.sh");
-        std::fs::write(&file, "#!/bin/sh").expect("write");
+        std::fs::write(&file, "#!/bin/sh").unwrap_or_else(|error| panic!("{error}"));
 
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644))
+                .unwrap_or_else(|error| panic!("{error}"));
             assert!(!is_executable(&file));
 
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
+                .unwrap_or_else(|error| panic!("{error}"));
             assert!(is_executable(&file));
         }
     }
@@ -157,12 +159,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn platform_link_creates_symlink() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
         let target = dir.path().join("target.txt");
         let link = dir.path().join("link.txt");
-        std::fs::write(&target, "hello").expect("write");
+        std::fs::write(&target, "hello").unwrap_or_else(|error| panic!("{error}"));
 
-        platform_link(&target, &link).expect("symlink");
+        platform_link(&target, &link).unwrap_or_else(|error| panic!("{error}"));
         assert!(link.is_symlink());
     }
 }

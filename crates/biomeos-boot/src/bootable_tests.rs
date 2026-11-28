@@ -283,8 +283,7 @@ async fn test_create_with_grub_mkrescue_or_error() {
     let grub_ok = std::process::Command::new("grub-mkrescue")
         .arg("--help")
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+        .is_ok_and(|status| status.success());
     if grub_ok {
         assert!(r.is_ok() || r.is_err());
     } else {
@@ -303,8 +302,7 @@ async fn test_create_with_xorriso_or_error() {
     let xor_ok = std::process::Command::new("xorriso")
         .arg("-version")
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+        .is_ok_and(|status| status.success());
     if xor_ok {
         assert!(r.is_ok() || r.is_err());
     } else {

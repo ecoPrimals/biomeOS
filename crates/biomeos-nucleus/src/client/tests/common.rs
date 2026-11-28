@@ -2,7 +2,7 @@
 // Copyright 2025-2026 ecoPrimals Project
 
 #![allow(
-    clippy::unused_async,
+    clippy::unused_async_trait_impl,
     reason = "test doubles implement async trait contracts with immediate results"
 )]
 
