@@ -42,6 +42,16 @@ anyhow = { workspace = true }
 
 # Utilities
 chrono = { workspace = true }
+rand = { workspace = true }
+
+# Real shell for the terminal panel (unix only; Windows builds skip the terminal)
+[target.'cfg(unix)'.dependencies]
+pty-process = { version = "0.5", features = ["async"] }
+
+[features]
+# Put Monaco and xterm inside the binary: one file is the whole IDE.
+# Needs the scripts on disk at build time (scripts/fetch-vendor.sh).
+embed-vendor = []
 
 [lints]
 workspace = true

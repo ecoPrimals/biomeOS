@@ -1,0 +1,1202 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright 2025-2026 ecoPrimals Project
+
+//! Gaia working with tools: the model asks for a tool, the IDE runs it, the
+//! result goes back to the model, and so on until it answers.
+//!
+//! One WebSocket is one conversation; the server keeps its history, tool
+//! results included, until the socket closes or the browser sends `reset`.
+//!
+//! Wire format, JSON text frames:
+//! - browser → server
+//!   - `{"t":"ask","text":..,"model":..,"workspace":..,"open":..,"selection":..,
+//!     "primals":bool,"cursor":bool}` — the last two switch on the tools
+//!     that reach past the workspace (see `reach`); both default to off
+//!   - `{"t":"allow","id":N,"always":bool}` / `{"t":"deny","id":N}`
+//!   - `{"t":"stop"}` / `{"t":"reset"}`
+//! - server → browser
+//!   - `{"t":"delta","text":..}` a piece of the answer
+//!   - `{"t":"tool","id":N,"name":..,"summary":..,"ask":bool}` a tool call;
+//!     `ask` means it waits for `allow` or `deny`. With `"once":true` the
+//!     tool cannot be allowed for the rest of the chat (`always` is ignored),
+//!     and `"warn":..` is what the user should read before allowing
+//!   - `{"t":"result","id":N,"ok":bool,"text":..,"proposal":{..}?}`
+//!   - `{"t":"turn"}` the model starts writing again after tools
+//!   - `{"t":"note","text":..}` something the IDE did that the user should
+//!     know of (it unloaded another model to make room)
+//!   - `{"t":"error","error":..}`
+//!   - `{"t":"done","how":"finished"|"stopped"|"failed","did":{..}}` — `did`
+//!     is the IDE's own count of what the run really did (see `Tally`)
+//!
+//! See `tools` for what each tool may do.
+
+use std::collections::HashSet;
+use std::fmt::Write as _;
+use std::sync::Arc;
+
+use axum::{
+    extract::{
+        State, WebSocketUpgrade,
+        ws::{Message, WebSocket},
+    },
+    response::Response,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tracing::{debug, info};
+
+use crate::AppState;
+use crate::brain::{self, Brain};
+use crate::filesystem::{Want, resolve};
+use crate::tools::{self, ToolCtx};
+use crate::{reach, squirrel};
+
+/// Most times the model may be asked in one run.
+const MAX_TURNS: usize = 24;
+
+/// Repeats refused in a row before a run is ended as going in circles.
+const MAX_CIRCLING: usize = 3;
+/// Context window asked of the engine.
+const NUM_CTX: u64 = 16_384;
+/// Most characters of history sent to the model; older tool results are
+/// dropped first. About three characters to a token leaves room to answer.
+const HISTORY_CHARS: usize = 36_000;
+/// Most characters of a tool result shown in the page.
+const SHOWN_CHARS: usize = 6_000;
+/// What replaces an old tool result that was dropped to save room.
+const DROPPED: &str =
+    "(this older result was dropped to save room; call the tool again if you need it)";
+
+/// Most times in one run the model is told to go on (see `trails_off`).
+const MAX_NUDGES: usize = 3;
+/// What the model is told when it announces a step and stops instead of taking it.
+const NUDGE: &str = "Go on: do that now with your tools.";
+
+/// What the model is told when it stops without saying anything.
+const NUDGE_SILENT: &str =
+    "You stopped without answering. Go on: use your tools if you need to, then answer.";
+
+/// A message from the browser.
+#[derive(Deserialize)]
+#[serde(tag = "t", rename_all = "lowercase")]
+enum FromBrowser {
+    Ask(Ask),
+    Allow {
+        id: u64,
+        #[serde(default)]
+        always: bool,
+    },
+    Deny {
+        id: u64,
+    },
+    Stop,
+    Reset,
+}
+
+/// A question, and where the user is.
+#[derive(Deserialize)]
+struct Ask {
+    text: String,
+    model: String,
+    workspace: String,
+    /// The file open in the editor, when the user shares it.
+    #[serde(default)]
+    open: Option<String>,
+    /// The text selected in it.
+    #[serde(default)]
+    selection: Option<String>,
+    /// Whether Gaia may list and call the primals running on this device.
+    #[serde(default)]
+    primals: bool,
+    /// Whether Gaia may ask Cursor's cloud agent.
+    #[serde(default)]
+    cursor: bool,
+}
+
+/// One conversation.
+#[derive(Default)]
+struct Convo {
+    /// Everything said so far, in the engine's message form. The first is
+    /// always the system message.
+    messages: Vec<Value>,
+    /// Tools the user chose to allow, without asking again, for the rest of
+    /// this conversation.
+    allowed: HashSet<String>,
+    /// Tool calls made so far; gives each one its id.
+    calls: u64,
+    /// What the current question's run has really done, whatever the model
+    /// goes on to say about it.
+    tally: Tally,
+}
+
+/// The plain facts of one run, kept by the IDE rather than told by the model.
+#[derive(Default)]
+struct Tally {
+    /// Tool calls that worked and only looked (read, list, find, search).
+    looked: u32,
+    /// Changes and new files proposed and waiting for the user.
+    proposed: u32,
+    /// Commands that ran, with their exit codes (`None`: ended by a signal).
+    commands: Vec<(String, Option<i32>)>,
+    /// Calls the user allowed that went past the workspace: to a primal, or
+    /// off this device.
+    reached: Vec<String>,
+    /// Calls the user did not allow.
+    refused: u32,
+    /// Calls that failed.
+    failed: u32,
+}
+
+impl Tally {
+    fn report(&self) -> Value {
+        let commands: Vec<Value> = self
+            .commands
+            .iter()
+            .map(|(command, exit)| json!({ "command": command, "exit": exit }))
+            .collect();
+        json!({
+            "looked": self.looked, "proposed": self.proposed, "commands": commands,
+            "reached": self.reached, "refused": self.refused, "failed": self.failed,
+        })
+    }
+}
+
+/// The user's answer to "may this run?".
+enum Answer {
+    Allow { id: u64, always: bool },
+    Deny { id: u64 },
+}
+
+/// How a run ended.
+enum End {
+    Finished(Result<(), String>),
+    Stopped,
+    Gone,
+}
+
+/// Open a conversation with Gaia.
+pub async fn agent(State(state): State<Arc<AppState>>, ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(move |socket| session(socket, state))
+}
+
+async fn session(mut socket: WebSocket, state: Arc<AppState>) {
+    converse(&mut socket, &state).await;
+    // Say goodbye and wait a moment for the other side's goodbye, so the
+    // browser sees a clean close rather than a dropped connection.
+    let _ = socket.send(Message::Close(None)).await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), socket.recv()).await;
+}
+
+async fn converse(socket: &mut WebSocket, state: &AppState) {
+    let mut convo = Convo::default();
+    loop {
+        let ask = match next(socket).await {
+            Some(FromBrowser::Ask(ask)) => ask,
+            Some(FromBrowser::Reset) => {
+                convo = Convo::default();
+                continue;
+            }
+            Some(_) => continue,
+            None => return,
+        };
+
+        let (events, mut outbox) = mpsc::channel::<Value>(64);
+        let (answers, inbox) = mpsc::channel::<Answer>(8);
+        let mut running = Box::pin(run(state, &mut convo, ask, events, inbox));
+        let end = loop {
+            tokio::select! {
+                result = &mut running => break End::Finished(result),
+                Some(event) = outbox.recv() => {
+                    if send(socket, &event).await.is_err() {
+                        break End::Gone;
+                    }
+                }
+                msg = next(socket) => match msg {
+                    Some(FromBrowser::Allow { id, always }) => {
+                        let _ = answers.send(Answer::Allow { id, always }).await;
+                    }
+                    Some(FromBrowser::Deny { id }) => {
+                        let _ = answers.send(Answer::Deny { id }).await;
+                    }
+                    Some(FromBrowser::Stop) => break End::Stopped,
+                    Some(_) => {}
+                    None => break End::Gone,
+                },
+            }
+        };
+        // Dropping the run ends whatever it was doing: the request to the
+        // model, or a command and everything the command started.
+        drop(running);
+        while let Ok(event) = outbox.try_recv() {
+            let _ = send(socket, &event).await;
+        }
+        mend(&mut convo.messages);
+
+        let how = match end {
+            End::Gone => return,
+            End::Stopped => "stopped",
+            End::Finished(Ok(())) => "finished",
+            End::Finished(Err(error)) => {
+                let _ = send(socket, &json!({ "t": "error", "error": error })).await;
+                "failed"
+            }
+        };
+        if send(
+            socket,
+            &json!({ "t": "done", "how": how, "did": convo.tally.report() }),
+        )
+        .await
+        .is_err()
+        {
+            return;
+        }
+    }
+}
+
+/// The next message from the browser; `None` once the socket is gone.
+async fn next(socket: &mut WebSocket) -> Option<FromBrowser> {
+    loop {
+        match socket.recv().await? {
+            Ok(Message::Text(text)) => {
+                if let Ok(msg) = serde_json::from_str(text.as_str()) {
+                    return Some(msg);
+                }
+            }
+            Ok(Message::Close(_)) | Err(_) => return None,
+            Ok(_) => {}
+        }
+    }
+}
+
+async fn send(socket: &mut WebSocket, event: &Value) -> Result<(), axum::Error> {
+    socket.send(Message::Text(event.to_string().into())).await
+}
+
+/// Answer one question, using tools as the model asks for them.
+async fn run(
+    state: &AppState,
+    convo: &mut Convo,
+    ask: Ask,
+    events: mpsc::Sender<Value>,
+    mut inbox: mpsc::Receiver<Answer>,
+) -> Result<(), String> {
+    let mut brain = Brain::here(state);
+    if !brain.found() {
+        return Err("No model engine was found on this device.".to_string());
+    }
+    let workspace = resolve(&state.config.roots, &ask.workspace, Want::Existing)
+        .map_err(|(_, why)| format!("Cannot work in {}: {why}", ask.workspace))?;
+    if !workspace.is_dir() {
+        return Err(format!("{} is not a folder.", workspace.display()));
+    }
+    if !brain::can_use_tools(state, &ask.model).await? {
+        return Err(format!(
+            "{} cannot use tools. Pick another model, or turn tools off to chat with this one.",
+            ask.model
+        ));
+    }
+
+    // The organism's own services and the cloud are offered only when the
+    // user switched them on for this question: a small model given tools
+    // the question does not need chooses worse among the ones it does.
+    let ctx = ToolCtx {
+        roots: state.config.roots.clone(),
+        workspace,
+        squirrel: squirrel::socket().filter(|_| ask.primals),
+        cursor: reach::cursor_agent().filter(|_| ask.cursor),
+    };
+    let offered = tools::offered(&ctx);
+
+    // The system message is rewritten for every question: the workspace and
+    // the open file may have changed since the last one.
+    let top = tools::top_level(&ctx.workspace).await;
+    let notes = tools::project_notes(&ctx.workspace).await;
+    let system =
+        json!({ "role": "system", "content": system_prompt(&ctx, &ask, &top, notes.as_ref()) });
+    match convo.messages.first_mut() {
+        Some(first) => *first = system,
+        None => convo.messages.push(system),
+    }
+    convo
+        .messages
+        .push(json!({ "role": "user", "content": ask.text }));
+    convo.tally = Tally::default();
+    info!("agent: {} in {}", ask.model, ctx.workspace.display());
+
+    let mut made: Vec<String> = Vec::new();
+    let mut nudges = 0;
+    let mut circling = 0;
+    for turn in 0..MAX_TURNS {
+        make_room(&mut convo.messages, HISTORY_CHARS);
+        if turn > 0 {
+            let _ = events.send(json!({ "t": "turn" })).await;
+        }
+        let body = json!({
+            "model": ask.model,
+            "messages": convo.messages,
+            "tools": offered,
+            "stream": true,
+            "options": { "num_ctx": NUM_CTX, "temperature": 0.2 },
+            "speaker": speaker(&convo.messages),
+        });
+        let mut reply = brain.chat(&body, &ask.model, &events).await?;
+        if reply.tool_calls.is_empty() {
+            reply.tool_calls = calls_in_text(&reply.content, &offered);
+        }
+
+        let mut said = json!({ "role": "assistant", "content": reply.content });
+        if !reply.tool_calls.is_empty() {
+            said["tool_calls"] = Value::Array(reply.tool_calls.clone());
+        }
+        convo.messages.push(said);
+        if reply.tool_calls.is_empty() {
+            // Small models often say "let's fix it" and stop there, or stop
+            // without a word. A few times per question, tell them to go on.
+            let silent = reply.content.trim().is_empty();
+            if nudges < MAX_NUDGES && (silent || trails_off(&reply.content)) {
+                nudges += 1;
+                let push = if silent { NUDGE_SILENT } else { NUDGE };
+                convo
+                    .messages
+                    .push(json!({ "role": "user", "content": push }));
+                continue;
+            }
+            info!("agent: answered after {} tool calls", made.len());
+            return Ok(());
+        }
+
+        for call in &reply.tool_calls {
+            if one_call(&ctx, convo, call, &mut made, &events, &mut inbox).await {
+                circling += 1;
+            } else {
+                circling = 0;
+            }
+        }
+        // Told three times in a row that it is repeating itself, a model
+        // will not find another way: stop here instead of using up every
+        // round on the same step.
+        if circling >= MAX_CIRCLING {
+            return Err(
+                "Gaia kept repeating a step after being told it had already been tried, so she was stopped. \
+                 Ask again in other words, or try a different model."
+                    .to_string(),
+            );
+        }
+    }
+    Err(format!(
+        "Gaia stopped after {MAX_TURNS} rounds of tool use without reaching an answer. Ask again to let her continue from here."
+    ))
+}
+
+/// Carry out one tool call: check it, ask the user when it needs asking,
+/// run it, and give the result to the page and to the model.
+///
+/// Returns `true` when the call was refused as a repeat of one already made
+/// twice: the sign of a model going in circles.
+async fn one_call(
+    ctx: &ToolCtx,
+    convo: &mut Convo,
+    call: &Value,
+    made: &mut Vec<String>,
+    events: &mpsc::Sender<Value>,
+    inbox: &mut mpsc::Receiver<Answer>,
+) -> bool {
+    let (name, args) = unpack(call);
+    convo.calls += 1;
+    let id = convo.calls;
+    debug!(
+        "agent: call {id}: {name} {}",
+        tools::clip(&args.to_string(), 2_000, 0)
+    );
+
+    // The same look a third time means the model is going in circles. A
+    // command is different: running the tests again after a change is the
+    // point, and the user is asked each time anyway.
+    let mark = format!("{name} {args}");
+    let repeats = if tools::needs_approval(&name) {
+        0
+    } else {
+        made.iter().filter(|m| **m == mark).count()
+    };
+    made.push(mark);
+    // Checked before the user is asked, so they are never asked to allow
+    // something that cannot run.
+    let circling = repeats >= 2;
+    let refused = if circling {
+        Some("You have already made this exact call twice. Use the results above, or try something different.".to_string())
+    } else {
+        tools::precheck(ctx, &name, &args).await.err()
+    };
+
+    // Some tools are allowed one call at a time, whatever was allowed before.
+    let once = tools::once_only(&name);
+    let ask_first = refused.is_none()
+        && tools::needs_approval(&name)
+        && (once || !convo.allowed.contains(&name));
+    let mut event = json!({
+        "t": "tool", "id": id, "name": name,
+        "summary": tools::summary(&name, &args), "ask": ask_first,
+    });
+    if ask_first && once {
+        event["once"] = json!(true);
+    }
+    if ask_first && let Some(warning) = tools::warning(&name, &args) {
+        event["warn"] = json!(warning);
+    }
+    let _ = events.send(event).await;
+
+    let mut denied = false;
+    let outcome = if let Some(why) = refused {
+        Err(why)
+    } else if ask_first {
+        if let Some(always) = permission(inbox, id).await {
+            if always && !once {
+                convo.allowed.insert(name.clone());
+            }
+            tools::run(ctx, &name, &args).await
+        } else {
+            denied = true;
+            Err("The user did not allow this. Do not try it again; ask them what they would like instead.".to_string())
+        }
+    } else {
+        tools::run(ctx, &name, &args).await
+    };
+
+    let (ok, text, proposal) = match outcome {
+        Ok(done) => {
+            if done.proposal.is_some() {
+                convo.tally.proposed += 1;
+            } else if name == "run_command" {
+                convo
+                    .tally
+                    .commands
+                    .push((tools::summary(&name, &args), done.exit));
+            } else if let Some(what) = reach::record(&name, &args) {
+                convo.tally.reached.push(what);
+            } else {
+                convo.tally.looked += 1;
+            }
+            (true, done.text, done.proposal)
+        }
+        Err(why) => {
+            if denied {
+                convo.tally.refused += 1;
+            } else {
+                convo.tally.failed += 1;
+            }
+            (false, format!("Error: {why}"), None)
+        }
+    };
+    // The page shows what the model was told, with two exceptions: the user's
+    // own "no", which they do not need read back to them, and a proposal,
+    // which the page shows as a card of its own.
+    let shown = if denied {
+        "You did not allow this.".to_string()
+    } else if proposal.is_some() {
+        String::new()
+    } else {
+        tools::clip(&text, SHOWN_CHARS, 0)
+    };
+    let mut event = json!({ "t": "result", "id": id, "ok": ok, "text": shown });
+    if let Some(proposal) = proposal {
+        event["proposal"] = proposal;
+    }
+    let _ = events.send(event).await;
+    convo
+        .messages
+        .push(json!({ "role": "tool", "tool_name": name, "content": text }));
+    circling
+}
+
+/// Who wrote the last user message: the person, or this loop when it told
+/// the model to go on. Squirrel weighs the message by it.
+fn speaker(messages: &[Value]) -> &'static str {
+    let last = messages
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "user")
+        .and_then(|m| m["content"].as_str());
+    match last {
+        Some(NUDGE | NUDGE_SILENT) => "program",
+        _ => "human",
+    }
+}
+
+/// Whether an answer ends by announcing a step rather than taking it
+/// ("Let's update the method.").
+fn trails_off(answer: &str) -> bool {
+    const INTENT: &[&str] = &[
+        "let's ",
+        "let me ",
+        "i will ",
+        "i'll ",
+        "i am going to ",
+        "i'm going to ",
+        "now i ",
+        "next i ",
+    ];
+    let Some(last) = answer.lines().rev().find(|line| !line.trim().is_empty()) else {
+        return false;
+    };
+    let last = last.trim().to_lowercase();
+    // A code block or a question is an ending, not an announcement.
+    if last.starts_with("```") || last.ends_with('?') {
+        return false;
+    }
+    // Only the final sentence counts, and it has to open with the intent:
+    // "…, let me know!" is a sign-off, not a plan.
+    let sentence = last
+        .trim_end_matches(['.', '!', ':'])
+        .rsplit(". ")
+        .next()
+        .unwrap_or(&last)
+        .replace("next, ", "next ")
+        .replace("now, ", "now ");
+    !sentence.starts_with("let me know") && INTENT.iter().any(|phrase| sentence.starts_with(phrase))
+}
+
+/// Tool calls a model wrote out as text instead of making them. Small models
+/// do this now and then: `{"name": "read_file", "arguments": {...}}` in the
+/// middle of the answer. Only calls to tools that exist are taken.
+fn calls_in_text(answer: &str, offered: &[Value]) -> Vec<Value> {
+    let known = |name: &str| offered.iter().any(|tool| tool["function"]["name"] == name);
+    let mut calls = Vec::new();
+    let mut from = 0;
+    while let Some(at) = answer
+        .get(from..)
+        .and_then(|rest| rest.find('{'))
+        .map(|i| from + i)
+    {
+        from = at + 1;
+        let Some(rest) = answer.get(at..) else { break };
+        let strict = serde_json::Deserializer::from_str(rest)
+            .into_iter::<Value>()
+            .next();
+        // How far the object reaches in the answer, when that is known.
+        let (value, used) = if let Some(Ok(value)) = strict {
+            (value, None)
+        } else if let Some((value, used)) = requoted(rest) {
+            (value, Some(used))
+        } else {
+            continue;
+        };
+        let name = value.get("name").and_then(Value::as_str).unwrap_or("");
+        let args = value.get("arguments").or_else(|| value.get("parameters"));
+        if let (true, Some(args)) = (known(name), args.filter(|a| a.is_object())) {
+            calls.push(json!({ "function": { "name": name, "arguments": args } }));
+            // Skip past this object so nothing inside it is read as a call.
+            from = at
+                + used.unwrap_or_else(|| {
+                    serde_json::to_string(&value)
+                        .map_or(1, |text| text.len().min(rest.len()).max(1))
+                });
+        }
+    }
+    calls
+}
+
+/// Read an object whose strings are partly in single quotes, the way a
+/// model trained on Python writes them: `{"old_text": 'a["b"]'}`. Returns
+/// the object and how many bytes of `text` it took.
+///
+/// `text` starts at the opening brace. Strings in double quotes are left as
+/// they are; a string in single quotes becomes the same characters as a JSON
+/// string.
+fn requoted(text: &str) -> Option<(Value, usize)> {
+    let mut json = String::with_capacity(text.len());
+    let mut depth = 0_usize;
+    // The quote the string being read was opened with.
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (at, c) in text.char_indices() {
+        let Some(open) = quote else {
+            match c {
+                '"' | '\'' => {
+                    quote = Some(c);
+                    json.push('"');
+                    continue;
+                }
+                '{' | '[' => depth += 1,
+                '}' | ']' => depth = depth.checked_sub(1)?,
+                _ => {}
+            }
+            json.push(c);
+            if depth == 0 {
+                let value = serde_json::from_str(&json).ok()?;
+                return Some((value, at + c.len_utf8()));
+            }
+            continue;
+        };
+        if escaped {
+            escaped = false;
+            // `\'` means a plain quote, which JSON writes without the slash.
+            if c == '\'' {
+                json.pop();
+            }
+            json.push(c);
+        } else if c == '\\' {
+            escaped = true;
+            json.push(c);
+        } else if c == open {
+            quote = None;
+            json.push('"');
+        } else if c == '"' {
+            // A double quote inside a single-quoted string.
+            json.push_str("\\\"");
+        } else if c == '\n' {
+            json.push_str("\\n");
+        } else {
+            json.push(c);
+        }
+    }
+    None
+}
+
+/// Wait for the user's answer about call `id`. `Some(always)` when allowed.
+async fn permission(inbox: &mut mpsc::Receiver<Answer>, id: u64) -> Option<bool> {
+    loop {
+        match inbox.recv().await? {
+            Answer::Allow { id: about, always } if about == id => return Some(always),
+            Answer::Deny { id: about } if about == id => return None,
+            _ => {}
+        }
+    }
+}
+
+/// The name and arguments of a tool call as the engine sent it.
+fn unpack(call: &Value) -> (String, Value) {
+    let function = call.get("function");
+    let name = function
+        .and_then(|f| f.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let args = match function.and_then(|f| f.get("arguments")) {
+        // Some models send the arguments as a string of JSON.
+        Some(Value::String(text)) => serde_json::from_str(text).unwrap_or_else(|_| json!({})),
+        Some(Value::Object(map)) => Value::Object(map.clone()),
+        _ => json!({}),
+    };
+    (name, args)
+}
+
+fn system_prompt(ctx: &ToolCtx, ask: &Ask, top: &str, notes: Option<&(String, String)>) -> String {
+    let mut s = format!(
+        "You are Gaia, a sovereign organism, working as the coding partner inside your own IDE. \
+         You run on a local model on this device.\n\n\
+         Workspace: {}\n",
+        ctx.workspace.display()
+    );
+    if !top.is_empty() {
+        let _ = writeln!(s, "In it: {top}");
+    }
+    if let Some(open) = ask.open.as_deref().filter(|o| !o.is_empty()) {
+        let shown = std::path::Path::new(open)
+            .strip_prefix(&ctx.workspace)
+            .map_or_else(|_| open.to_string(), |rel| rel.display().to_string());
+        let _ = writeln!(s, "The user has this file open: {shown}");
+        if let Some(selection) = ask.selection.as_deref().filter(|t| !t.trim().is_empty()) {
+            let _ = writeln!(
+                s,
+                "They have selected this part of it:\n```\n{}\n```",
+                tools::clip(selection, 4000, 0)
+            );
+        }
+    }
+    if let Some((name, text)) = notes {
+        let _ = writeln!(
+            s,
+            "\nThe project describes itself in {name}, which begins:\n```\n{text}\n```"
+        );
+    }
+    s.push_str(
+        "\nHow to work:\n\
+         - Start by reading the code the question is about. Use find_files, search_text and read_file to see the real code; never guess what a file contains.\n\
+         - When a test fails, the code it tests is usually what is wrong, not the test. Read that code before proposing anything.\n\
+         - Give paths relative to the workspace.\n\
+         - To change code, call edit_file (create_file for a new file). The change is shown to the user, who accepts it or not. You do not write files yourself.\n\
+         - run_command needs the user's permission each time, so use it sparingly: for builds, tests and git, when reading is not enough. Run tests and builds the way this project says to (see its README above, or the test file itself); never install anything.\n",
+    );
+    if ctx.squirrel.is_some() {
+        s.push_str(
+            "- primal_methods and primal_call reach the primals: the organism's own services running on this device. Use them for questions about those services, never for code, files, packages or shell work. Before primal_call, find the method's exact name with primal_methods.\n",
+        );
+    }
+    if ctx.cursor.is_some() {
+        s.push_str(
+            "- ask_cursor sends the question off this device to a cloud model. Use it only when the user asks for Cursor or for a cloud model, never by your own choice.\n",
+        );
+    }
+    s.push_str(
+        "- Do not describe what you are about to do; call the tool. When you decide a change is needed, call edit_file in that same reply.\n\
+         - If a tool fails, read the error and try another way. Do not repeat the same call.\n\
+         - Say only what the tool results show. Never say a change was applied or accepted, and never say tests pass unless a run_command result says so.\n\
+         - When you know enough, stop calling tools and answer in plain words, briefly. Say what you found and where: the file and the line. After proposing a change, say in a sentence or two what it does; do not repeat the code.\n",
+    );
+    s
+}
+
+fn chars(message: &Value) -> usize {
+    message
+        .get("content")
+        .and_then(Value::as_str)
+        .map_or(0, str::len)
+        + message
+            .get("tool_calls")
+            .map_or(0, |calls| calls.to_string().len())
+}
+
+/// Keep the history inside what the model can hold: drop the oldest tool
+/// results first, then the oldest exchanges. The system message, and the most
+/// recent messages, are kept.
+fn make_room(messages: &mut Vec<Value>, budget: usize) {
+    const KEEP_RECENT: usize = 6;
+    let total = |messages: &[Value]| messages.iter().map(chars).sum::<usize>();
+
+    let recent_from = messages.len().saturating_sub(KEEP_RECENT);
+    for i in 1..recent_from {
+        if total(messages) <= budget {
+            return;
+        }
+        if let Some(message) = messages.get_mut(i) {
+            if message["role"] == "tool" && chars(message) > DROPPED.len() {
+                message["content"] = Value::String(DROPPED.to_string());
+            }
+        }
+    }
+    while total(messages) > budget && messages.len() > KEEP_RECENT + 1 {
+        messages.remove(1);
+        // Take the rest of that exchange with it, so the history still
+        // starts with a question and no tool result is left without its call.
+        while messages.len() > KEEP_RECENT + 1
+            && messages.get(1).is_some_and(|m| m["role"] != "user")
+        {
+            messages.remove(1);
+        }
+    }
+}
+
+/// After a run that was cut short, make the history whole again: every tool
+/// call has a result, and the last word is not the user's unanswered question.
+fn mend(messages: &mut Vec<Value>) {
+    let Some(at) = messages.iter().rposition(|m| m["role"] == "assistant") else {
+        if messages.last().is_some_and(|m| m["role"] == "user") {
+            messages.push(json!({ "role": "assistant", "content": "(stopped before answering)" }));
+        }
+        return;
+    };
+    let wanted = messages
+        .get(at)
+        .and_then(|m| m.get("tool_calls"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let have = messages.len() - at - 1;
+    let after_tools = messages.iter().skip(at + 1).all(|m| m["role"] == "tool");
+    if after_tools {
+        for call in wanted.iter().skip(have) {
+            let (name, _) = unpack(call);
+            messages.push(json!({ "role": "tool", "tool_name": name, "content": "(stopped before this ran)" }));
+        }
+    }
+    if messages.last().is_some_and(|m| m["role"] == "user") {
+        messages.push(json!({ "role": "assistant", "content": "(stopped before answering)" }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tool_result(len: usize) -> Value {
+        json!({ "role": "tool", "tool_name": "read_file", "content": "x".repeat(len) })
+    }
+
+    #[test]
+    fn browser_messages_parse() {
+        let ask: FromBrowser = serde_json::from_str(
+            r#"{"t":"ask","text":"hi","model":"m","workspace":"/w","open":null}"#,
+        )
+        .unwrap();
+        assert!(matches!(ask, FromBrowser::Ask(a) if a.text == "hi" && a.open.is_none()));
+        let allow: FromBrowser = serde_json::from_str(r#"{"t":"allow","id":3}"#).unwrap();
+        assert!(matches!(
+            allow,
+            FromBrowser::Allow {
+                id: 3,
+                always: false
+            }
+        ));
+        assert!(matches!(
+            serde_json::from_str(r#"{"t":"stop"}"#).unwrap(),
+            FromBrowser::Stop
+        ));
+        assert!(serde_json::from_str::<FromBrowser>(r#"{"t":"nonsense"}"#).is_err());
+    }
+
+    /// A socket that answers each connection in turn with the next result.
+    #[cfg(unix)]
+    fn answering(path: &std::path::Path, results: Vec<Value>) -> tokio::task::JoinHandle<usize> {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::UnixListener::bind(path).unwrap();
+        tokio::spawn(async move {
+            let mut served = 0;
+            for result in results {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut line = Vec::new();
+                BufReader::new(&mut stream)
+                    .read_until(b'\n', &mut line)
+                    .await
+                    .unwrap();
+                let reply = json!({ "jsonrpc": "2.0", "id": 1, "result": result });
+                stream
+                    .write_all(format!("{reply}\n").as_bytes())
+                    .await
+                    .unwrap();
+                let _ = stream.read(&mut [0u8; 1]).await;
+                served += 1;
+            }
+            served
+        })
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_call_to_a_primal_is_asked_every_time_even_after_allow_always() {
+        let dir = std::env::temp_dir().join(format!(
+            "gaia-ide-agent-{}-{}",
+            std::process::id(),
+            crate::guard::new_token().get(..8).unwrap_or("x")
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hub = dir.join("squirrel.sock");
+        let peer = dir.join("beardog.sock");
+        let hub_task = answering(
+            &hub,
+            vec![json!({ "peers": [
+                { "socket": peer, "capabilities": ["health.check", "crypto.sign"] }
+            ]})],
+        );
+        let peer_task = answering(&peer, vec![json!({ "ok": 1 }), json!({ "ok": 2 })]);
+        let ctx = ToolCtx {
+            roots: vec![dir.clone()],
+            workspace: dir.clone(),
+            squirrel: Some(hub),
+            cursor: None,
+        };
+        let mut convo = Convo::default();
+        let mut made = Vec::new();
+        let (events, mut seen) = mpsc::channel(32);
+        let (answers, mut inbox) = mpsc::channel(8);
+        // The page is not supposed to send `always` for these; if it does,
+        // it must not stick.
+        answers
+            .send(Answer::Allow {
+                id: 1,
+                always: true,
+            })
+            .await
+            .unwrap();
+        answers
+            .send(Answer::Allow {
+                id: 2,
+                always: true,
+            })
+            .await
+            .unwrap();
+        answers.send(Answer::Deny { id: 3 }).await.unwrap();
+
+        let health = json!({ "function": { "name": "primal_call", "arguments": { "primal": "beardog", "method": "health.check" } } });
+        let sign = json!({ "function": { "name": "primal_call", "arguments": { "primal": "beardog", "method": "crypto.sign", "params": { "message": "hi" } } } });
+        for call in [&health, &health, &sign] {
+            one_call(&ctx, &mut convo, call, &mut made, &events, &mut inbox).await;
+        }
+        drop(events);
+        let mut asked = Vec::new();
+        let mut results = Vec::new();
+        while let Some(event) = seen.recv().await {
+            if event["t"] == "tool" {
+                asked.push(event);
+            } else {
+                results.push(event);
+            }
+        }
+        assert_eq!(asked.len(), 3);
+        for event in &asked {
+            assert_eq!(event["ask"], true, "{event}");
+            assert_eq!(event["once"], true, "{event}");
+        }
+        assert!(asked[0].get("warn").is_none(), "{}", asked[0]);
+        assert!(
+            asked[2]["warn"].as_str().unwrap().contains("\"sign\""),
+            "{}",
+            asked[2]
+        );
+        assert!(convo.allowed.is_empty());
+        assert_eq!(results[0]["ok"], true);
+        assert_eq!(results[1]["ok"], true);
+        assert_eq!(results[2]["text"], "You did not allow this.");
+        assert_eq!(
+            convo.tally.reached,
+            [
+                "called beardog: health.check",
+                "called beardog: health.check"
+            ]
+        );
+        assert_eq!(convo.tally.refused, 1);
+        // The refused call never reached the primal.
+        assert_eq!(peer_task.await.unwrap(), 2);
+        assert_eq!(hub_task.await.unwrap(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn arguments_come_as_an_object_or_as_text() {
+        let (name, args) =
+            unpack(&json!({ "function": { "name": "read_file", "arguments": { "path": "a" } } }));
+        assert_eq!(
+            (name.as_str(), &args),
+            ("read_file", &json!({ "path": "a" }))
+        );
+        let (_, args) =
+            unpack(&json!({ "function": { "name": "x", "arguments": "{\"path\":\"a\"}" } }));
+        assert_eq!(args, json!({ "path": "a" }));
+        let (name, args) = unpack(&json!({}));
+        assert_eq!((name.as_str(), &args), ("", &json!({})));
+    }
+
+    #[test]
+    fn old_tool_results_go_first() {
+        let mut messages = vec![json!({ "role": "system", "content": "sys" })];
+        for i in 0..6 {
+            messages.push(json!({ "role": "user", "content": format!("q{i}") }));
+            messages.push(json!({ "role": "assistant", "content": "", "tool_calls": [{ "function": { "name": "read_file", "arguments": {} } }] }));
+            messages.push(tool_result(5000));
+            messages.push(json!({ "role": "assistant", "content": format!("a{i}") }));
+        }
+        let before = messages.len();
+        make_room(&mut messages, 12_000);
+        // Nothing removed, only old results emptied; the newest result is whole.
+        assert_eq!(messages.len(), before);
+        assert_eq!(messages[3]["content"], DROPPED);
+        assert_eq!(
+            messages[before - 2]["content"].as_str().unwrap().len(),
+            5000
+        );
+        assert_eq!(messages[0]["content"], "sys");
+        assert!(messages.iter().map(chars).sum::<usize>() <= 12_000);
+    }
+
+    #[test]
+    fn when_results_are_not_enough_old_exchanges_go() {
+        let mut messages = vec![json!({ "role": "system", "content": "sys" })];
+        for i in 0..10 {
+            messages
+                .push(json!({ "role": "user", "content": format!("q{i} {}", "y".repeat(3000)) }));
+            messages.push(json!({ "role": "assistant", "content": format!("a{i}") }));
+        }
+        make_room(&mut messages, 10_000);
+        assert_eq!(messages[0]["content"], "sys");
+        assert!(messages.len() >= 7);
+        assert!(messages.last().unwrap()["content"] == "a9");
+        assert_ne!(messages[1]["role"], "tool");
+    }
+
+    #[test]
+    fn a_cut_run_is_made_whole() {
+        // Stopped while waiting for the model.
+        let mut messages = vec![
+            json!({ "role": "system", "content": "s" }),
+            json!({ "role": "user", "content": "q" }),
+        ];
+        mend(&mut messages);
+        assert_eq!(messages.last().unwrap()["role"], "assistant");
+
+        // Stopped between two tool calls of one turn.
+        let mut messages = vec![
+            json!({ "role": "system", "content": "s" }),
+            json!({ "role": "user", "content": "q" }),
+            json!({ "role": "assistant", "content": "", "tool_calls": [
+                { "function": { "name": "read_file", "arguments": {} } },
+                { "function": { "name": "run_command", "arguments": {} } },
+            ] }),
+            tool_result(10),
+        ];
+        mend(&mut messages);
+        assert_eq!(messages.len(), 5);
+        assert_eq!(messages[4]["tool_name"], "run_command");
+        assert_eq!(messages[4]["content"], "(stopped before this ran)");
+
+        // A finished run is left alone.
+        let mut whole = vec![
+            json!({ "role": "system", "content": "s" }),
+            json!({ "role": "user", "content": "q" }),
+            json!({ "role": "assistant", "content": "a" }),
+        ];
+        mend(&mut whole);
+        assert_eq!(whole.len(), 3);
+    }
+
+    #[test]
+    fn announcing_a_step_is_not_an_answer() {
+        assert!(trails_off(
+            "The method ignores quantity.\n\nTo fix this, we need to change it. Let's update the `subtotal` method accordingly."
+        ));
+        assert!(trails_off("I'll read the file next."));
+        assert!(trails_off("Let me check the tests:"));
+        assert!(!trails_off(
+            "The tax rate is defined in src/cart.py on line 3."
+        ));
+        assert!(!trails_off("I changed `subtotal` to multiply by quantity."));
+        assert!(!trails_off("Would you like me to run the tests?"));
+        assert!(!trails_off(
+            "Let's see. The answer is 4, in src/a.rs line 2."
+        ));
+        assert!(!trails_off(
+            "It is used on line 20. If you want to change this, let me know!"
+        ));
+        assert!(!trails_off("Let me know if you want more."));
+        assert!(trails_off("That is the cause. Now, I will fix it."));
+        assert!(!trails_off("Here it is:\n```\nlet x = 1;\n```"));
+        assert!(!trails_off(""));
+    }
+
+    #[test]
+    fn calls_written_as_text_are_still_calls() {
+        let offered = tools::definitions();
+        let text = "To be sure, I will read it.\n\n```json\n{\"name\": \"read_file\", \"arguments\": {\"path\": \"src/cart.py\", \"start_line\": 1}}\n``}```";
+        let calls = calls_in_text(text, &offered);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            unpack(&calls[0]),
+            (
+                "read_file".to_string(),
+                json!({ "path": "src/cart.py", "start_line": 1 })
+            )
+        );
+
+        let two = "<tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call> then {\"name\":\"find_files\",\"parameters\":{\"query\":\"a\"}}";
+        assert_eq!(calls_in_text(two, &offered).len(), 2);
+
+        // Ordinary JSON, unknown tools and prose braces are left alone.
+        assert!(
+            calls_in_text(
+                "The config is {\"name\": \"shop\", \"arguments\": {}}.",
+                &offered
+            )
+            .is_empty()
+        );
+        assert!(
+            calls_in_text(
+                "{\"name\": \"rm_rf\", \"arguments\": {\"path\": \"/\"}}",
+                &offered
+            )
+            .is_empty()
+        );
+        assert!(calls_in_text("fn main() { let x = {1}; } and { broken", &offered).is_empty());
+
+        // Strings in single quotes, as the 14b coder writes them when the
+        // text it is quoting has double quotes in it.
+        let python = "```json\n{\n  \"name\": \"edit_file\",\n  \"arguments\": {\n    \"path\": \"src/cart.py\",\n    \"old_text\": 'total += item[\"price\"]',\n    \"new_text\": 'total += item[\"price\"] * item[\"qty\"]'\n  }\n}\n``` and then {\"name\":\"list_dir\",\"arguments\":{}}";
+        let calls = calls_in_text(python, &offered);
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(
+            unpack(&calls[0]),
+            (
+                "edit_file".to_string(),
+                json!({
+                    "path": "src/cart.py",
+                    "old_text": "total += item[\"price\"]",
+                    "new_text": "total += item[\"price\"] * item[\"qty\"]"
+                })
+            )
+        );
+        assert_eq!(unpack(&calls[1]).0, "list_dir");
+        let (value, used) = requoted("{'a': 'it\\'s', 'b': ['x\ny']} tail").unwrap();
+        assert_eq!(value, json!({ "a": "it's", "b": ["x\ny"] }));
+        assert_eq!(used, "{'a': 'it\\'s', 'b': ['x\ny']}".len());
+        assert!(requoted("{'never closed").is_none());
+        assert!(requoted("{ let x = 'c'; }").is_none());
+        assert!(
+            calls_in_text(
+                "{\"name\": \"read_file\", \"arguments\": \"src/a.rs\"}",
+                &offered
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_prompt_names_the_place_and_only_offered_tools() {
+        let ctx = ToolCtx {
+            roots: vec!["/w".into()],
+            workspace: "/w".into(),
+            squirrel: None,
+            cursor: None,
+        };
+        let ask = Ask {
+            text: "q".into(),
+            model: "m".into(),
+            workspace: "/w".into(),
+            open: Some("/w/src/a.rs".into()),
+            selection: Some("let x = 1;".into()),
+            primals: false,
+            cursor: false,
+        };
+        let notes = ("README.md".to_string(), "Run make test.".to_string());
+        let prompt = system_prompt(&ctx, &ask, "src/  README.md", Some(&notes));
+        assert!(
+            prompt
+                .contains("describes itself in README.md, which begins:\n```\nRun make test.\n```")
+        );
+        assert!(prompt.contains("Workspace: /w\nIn it: src/  README.md\n"));
+        assert!(prompt.contains("has this file open: src/a.rs\n"));
+        assert!(prompt.contains("let x = 1;"));
+        // Switched off, the tools that reach past the workspace are not named.
+        assert!(!prompt.contains("primal") && !prompt.contains("ask_cursor"));
+        let reaching = ToolCtx {
+            squirrel: Some("/run/squirrel.sock".into()),
+            cursor: Some("/bin/cursor-agent".into()),
+            ..ctx
+        };
+        let prompt = system_prompt(&reaching, &ask, "", None);
+        assert!(prompt.contains("- primal_methods and primal_call reach the primals"));
+        assert!(prompt.contains("- ask_cursor sends the question off this device"));
+    }
+
+    #[test]
+    fn the_switches_are_off_unless_the_page_sends_them() {
+        let plain: FromBrowser =
+            serde_json::from_str(r#"{"t":"ask","text":"hi","model":"m","workspace":"/w"}"#)
+                .unwrap();
+        assert!(matches!(plain, FromBrowser::Ask(a) if !a.primals && !a.cursor));
+        let on: FromBrowser = serde_json::from_str(
+            r#"{"t":"ask","text":"hi","model":"m","workspace":"/w","primals":true,"cursor":true}"#,
+        )
+        .unwrap();
+        assert!(matches!(on, FromBrowser::Ask(a) if a.primals && a.cursor));
+    }
+
+    #[test]
+    fn the_loops_own_words_are_said_to_be_a_programs() {
+        let mut messages = vec![
+            json!({ "role": "system", "content": "sys" }),
+            json!({ "role": "user", "content": "you need to fix the cart total" }),
+        ];
+        assert_eq!(speaker(&messages), "human");
+
+        messages.push(json!({ "role": "assistant", "content": "" }));
+        messages.push(json!({ "role": "user", "content": NUDGE_SILENT }));
+        assert_eq!(speaker(&messages), "program");
+        messages.push(json!({ "role": "assistant", "content": "Let's fix it." }));
+        messages.push(json!({ "role": "user", "content": NUDGE }));
+        assert_eq!(speaker(&messages), "program");
+
+        // The person again: tool results in between do not change who spoke.
+        messages.push(json!({ "role": "user", "content": "now run the tests" }));
+        messages.push(json!({ "role": "tool", "tool_name": "run", "content": "ok" }));
+        assert_eq!(speaker(&messages), "human");
+        assert_eq!(speaker(&[]), "human");
+    }
+}

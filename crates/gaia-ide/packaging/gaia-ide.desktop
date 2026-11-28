@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Gaia IDE
+GenericName=Code Editor
+Comment=Sovereign editor: files, git, terminal and local models, all on this device
+Exec=gaia-ide
+Actions=browser;
+Icon=gaia-ide
+Terminal=false
+Categories=Development;IDE;TextEditor;
+Keywords=gaia;ide;editor;code;git;biomeOS;
+StartupNotify=false
+
+[Desktop Action browser]
+Name=Open in the browser
+Exec=env GAIA_IDE_FACE=browser gaia-ide
