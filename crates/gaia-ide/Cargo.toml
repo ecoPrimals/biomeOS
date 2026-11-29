@@ -41,6 +41,7 @@ tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
 
 # Utilities
+blake3 = { workspace = true }
 chrono = { workspace = true }
 rand = { workspace = true }
 
@@ -52,6 +53,10 @@ pty-process = { version = "0.5", features = ["async"] }
 # Put Monaco and xterm inside the binary: one file is the whole IDE.
 # Needs the scripts on disk at build time (scripts/fetch-vendor.sh).
 embed-vendor = []
+# Put the full HUD and NestGate pages/scripts inside the binary.
+embed-hud = []
+# Full portable lithoSpore ecoBin: IDE + Monaco/xterm + full HUD in one file.
+full-ecobin = ["embed-vendor", "embed-hud"]
 
 [lints]
 workspace = true

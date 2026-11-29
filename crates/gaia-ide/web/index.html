@@ -104,6 +104,15 @@ button{cursor:pointer}
 #diff-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
 #diff-bar .btn{padding:1px 9px;flex-shrink:0}
 #diff-host{flex:1;min-height:0}
+#hud-wrap{position:absolute;inset:0;z-index:4;display:flex;flex-direction:column;background:var(--bg)}
+#hud-bar{display:flex;align-items:center;gap:6px;padding:4px 10px;flex-shrink:0;background:var(--surface);border-bottom:1px solid var(--border);overflow-x:auto}
+#hud-bar .btn{padding:1px 9px;flex-shrink:0}
+#hud-bar .btn.on{background:rgba(63,185,80,.26);border-color:var(--green);color:var(--fg)}
+#hud-mesh-bar{display:flex;align-items:center;gap:4px;margin-left:6px;overflow-x:auto;flex:1}
+#hud-mesh-bar button{background:var(--bg);color:var(--dim);border:1px solid var(--border);border-radius:999px;padding:1px 8px;font-size:11px;white-space:nowrap}
+#hud-mesh-bar button.on{background:var(--green);color:var(--bg);border-color:var(--green)}
+#hud-mesh-bar button.off{opacity:.45}
+#hud-frame{flex:1;width:100%;border:none;background:var(--bg)}
 #welcome{position:absolute;inset:0;background:var(--bg);padding:48px;overflow:auto;line-height:1.8;z-index:2}
 #welcome h1{color:var(--green);font-size:22px;margin-bottom:10px}
 #welcome h2{color:var(--gold);font-size:14px;margin:22px 0 6px}
@@ -189,6 +198,8 @@ button{cursor:pointer}
   <button class="btn quiet" id="btn-new" title="New file in this workspace">+ file</button>
   <button class="btn" id="btn-save" title="Save (Ctrl+S)" disabled>save</button>
   <button class="btn quiet" id="btn-diff" title="Compare the open file with its last commit" disabled>⇄ diff</button>
+  <button class="btn" id="btn-hud" title="Open the full Senses HUD inside this IDE (local, zero internet)">🌐 HUD</button>
+  <button class="btn quiet" id="btn-tube" title="Open NestGate 8-layer tube inside this IDE">⬆ tube</button>
   <span class="spacer"></span>
   <span class="pill" id="pill-engine" title="Local model engine"><span class="led" id="led-engine"></span><span id="engine-text">engine: —</span></span>
   <span class="pill" id="pill-primals" title="biomeOS sockets live on this device">sockets: —</span>
@@ -225,6 +236,17 @@ button{cursor:pointer}
       <div id="diff-wrap" hidden>
         <div id="diff-bar"><b id="diff-name"></b><span id="diff-title"></span><button class="btn quiet" id="diff-close" title="Back to the plain editor">close diff</button></div>
         <div id="diff-host"></div>
+      </div>
+      <div id="hud-wrap" hidden>
+        <div id="hud-bar">
+          <button class="btn quiet" data-hud-url="/senses">🦨 senses</button>
+          <button class="btn quiet" data-hud-url="/nestgate">⬆ nestgate</button>
+          <button class="btn quiet" data-hud-url="/atlas">🌍 atlas</button>
+          <button class="btn quiet" data-hud-url="/chipmunk">🐿️ chipmunk</button>
+          <div id="hud-mesh-bar" title="petalTongue gate mesh — click a gate to focus its layer"></div>
+          <button class="btn quiet" id="hud-close" title="Return to the code editor">close HUD</button>
+        </div>
+        <iframe id="hud-frame" title="Embedded Gaia HUD"></iframe>
       </div>
       <div id="welcome">
         <h1>🌿 Gaia IDE</h1>
@@ -1585,6 +1607,60 @@ function wire() {
   $('btn-save').addEventListener('click', () => saveFile());
   $('btn-diff').addEventListener('click', () => { if (diffPath) closeDiff(); else if (current) showDiff(current, files.get(current)); });
   $('diff-close').addEventListener('click', closeDiff);
+
+  // Embedded HUD + NestGate + petalTongue mesh — lives inside this single ecoBin.
+  const MESH_LAYER = {
+    eastGate:'guts', northGate:'heart', southGate:'muscle', ironGate:'muscle',
+    sporeGate:'brain', grapheneGate:'head', frameGate:'head', deckGate:'skin',
+    graftGate:'brain', blueGate:'brain', milkGate:'ground', swiftGate:'heart'
+  };
+  let hudUrl = null;
+  let meshLoaded = false;
+  function openHud(url) {
+    if (hudUrl === url && !$('hud-wrap').hidden) { closeHud(); return; }
+    hudUrl = url;
+    $('hud-wrap').hidden = false;
+    $('hud-frame').src = url;
+    document.querySelectorAll('#hud-bar [data-hud-url]').forEach(b => b.classList.toggle('on', b.dataset.hudUrl === url));
+    $('btn-hud').classList.toggle('quiet', url !== '/senses');
+    $('btn-tube').classList.toggle('quiet', url !== '/nestgate');
+    if (!meshLoaded) loadHudMesh();
+  }
+  function closeHud() {
+    $('hud-wrap').hidden = true;
+    $('btn-hud').classList.remove('quiet');
+    $('btn-tube').classList.add('quiet');
+  }
+  async function loadHudMesh() {
+    meshLoaded = true;
+    const bar = $('hud-mesh-bar');
+    try {
+      const r = await fetch('/api/gate-mesh', { cache: 'no-store' });
+      if (!r.ok) return;
+      const data = await r.json();
+      bar.textContent = '';
+      (data.gates || []).forEach(g => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.dataset.gate = g.id;
+        b.textContent = g.id.replace('Gate', '');
+        b.title = (g.role || g.id) + ' · ' + (g.enrollment || '');
+        if (g.enrollment && g.enrollment !== 'Enrolled') b.classList.add('off');
+        b.addEventListener('click', () => {
+          const inner = $('hud-frame').contentWindow;
+          const layer = MESH_LAYER[g.id] || g.kderm_layer || 'ground';
+          if (inner && inner.hudOne) inner.hudOne.show('layers');
+          if (inner && inner.GaiaRedoxBus) inner.GaiaRedoxBus.focusLayer(layer);
+          bar.querySelectorAll('button').forEach(x => x.classList.toggle('on', x.dataset.gate === g.id));
+        });
+        bar.appendChild(b);
+      });
+    } catch (_) {}
+  }
+  $('btn-hud').addEventListener('click', () => openHud('/senses'));
+  $('btn-tube').addEventListener('click', () => openHud('/nestgate'));
+  $('hud-close').addEventListener('click', closeHud);
+  document.querySelectorAll('#hud-bar [data-hud-url]').forEach(b => b.addEventListener('click', () => openHud(b.dataset.hudUrl)));
   $('tab-files').addEventListener('click', () => showSide('files'));
   $('tab-changes').addEventListener('click', () => showSide('changes'));
   $('btn-git-refresh').addEventListener('click', gitRefresh);

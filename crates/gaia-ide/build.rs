@@ -1,28 +1,34 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2025-2026 ecoPrimals Project
 
-//! With the `embed-vendor` feature, put the editor and terminal scripts
-//! (Monaco, xterm) inside the binary, so that one file is the whole IDE.
-//!
-//! The scripts are taken from `GAIA_IDE_VENDOR`, or from where
-//! `scripts/fetch-vendor.sh` puts them (`~/.local/share/gaia-ide/vendor`).
-//! Their licence files are in that folder and go into the binary with them.
+//! Build-time asset embedding so one ecoBin is the whole IDE + HUD:
+//! - `embed-vendor`: embeds Monaco and xterm from `GAIA_IDE_VENDOR` (or `~/.local/share/gaia-ide/vendor`).
+//! - `embed-hud`: embeds the full HUD, NestGate tube, redox JS/CSS, and gate mesh from
+//!   `GAIA_IDE_HUD_STATIC` (or `/opt/Gaia/static`).
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 fn main() {
     println!("cargo:rerun-if-env-changed=GAIA_IDE_VENDOR");
-    if std::env::var_os("CARGO_FEATURE_EMBED_VENDOR").is_none() {
-        return;
+    println!("cargo:rerun-if-env-changed=GAIA_IDE_HUD_STATIC");
+
+    if std::env::var_os("CARGO_FEATURE_EMBED_VENDOR").is_some() {
+        if let Err(why) = embed_vendor() {
+            eprintln!("error: embed-vendor: {why}");
+            std::process::exit(1);
+        }
     }
-    if let Err(why) = embed() {
-        eprintln!("error: embed-vendor: {why}");
-        std::process::exit(1);
+
+    if std::env::var_os("CARGO_FEATURE_EMBED_HUD").is_some() {
+        if let Err(why) = embed_hud() {
+            eprintln!("error: embed-hud: {why}");
+            std::process::exit(1);
+        }
     }
 }
 
-fn embed() -> Result<(), String> {
+fn embed_vendor() -> Result<(), String> {
     let dir = std::env::var_os("GAIA_IDE_VENDOR")
         .map(PathBuf::from)
         .or_else(|| {
@@ -43,17 +49,72 @@ fn embed() -> Result<(), String> {
 
     let mut files = Vec::new();
     collect(&dir, &dir, &mut files)?;
+    write_table("vendor_files.rs", &mut files)
+}
+
+fn embed_hud() -> Result<(), String> {
+    let dir = std::env::var_os("GAIA_IDE_HUD_STATIC")
+        .map_or_else(|| PathBuf::from("/opt/Gaia/static"), PathBuf::from);
+    let dir = dir
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+
+    let singles = [
+        "senses.html",
+        "nestgate.html",
+        "chipmunk.html",
+        "gonzales.html",
+        "resume.html",
+        "resume-short.html",
+        "signal.html",
+        "atlas.html",
+        "tube.html",
+        "primals.html",
+        "outer-face.html",
+        "neural-api.html",
+        "polaris.html",
+        "gate-mesh.json",
+        "css/senses-redox.css",
+        "js/nestgate-hud-bridge.js",
+        "js/stereo-chiasm.js",
+        "js/ouroboros-orthogonal-hud.js",
+    ];
+
+    let mut files = Vec::new();
+    for rel in singles {
+        let p = dir.join(rel);
+        if p.is_file() {
+            println!("cargo:rerun-if-changed={}", p.display());
+            let full = p.to_str().ok_or("a HUD path is not UTF-8")?.to_string();
+            files.push((rel.to_string(), full));
+        }
+    }
+
+    let redox_dir = dir.join("js/redox");
+    if redox_dir.is_dir() {
+        println!("cargo:rerun-if-changed={}", redox_dir.display());
+        collect(&dir, &redox_dir, &mut files)?;
+    }
+
+    if files.is_empty() {
+        return Err(format!(
+            "no HUD assets found in {} (set GAIA_IDE_HUD_STATIC)",
+            dir.display()
+        ));
+    }
+    write_table("hud_files.rs", &mut files)
+}
+
+fn write_table(out_name: &str, files: &mut [(String, String)]) -> Result<(), String> {
     // Sorted, so a file is found by binary search.
     files.sort();
-
     let mut table = String::from("&[\n");
-    for (name, path) in &files {
+    for (name, path) in files.iter() {
         let _ = writeln!(table, "    ({name:?}, include_bytes!({path:?})),");
     }
     table.push_str("]\n");
-
     let out = std::env::var_os("OUT_DIR").ok_or("OUT_DIR is not set")?;
-    std::fs::write(Path::new(&out).join("vendor_files.rs"), table).map_err(|e| e.to_string())
+    std::fs::write(Path::new(&out).join(out_name), table).map_err(|e| e.to_string())
 }
 
 /// Every file under `dir`, as (path from `top` with `/` between names, full path).
@@ -64,13 +125,14 @@ fn collect(top: &Path, dir: &Path, files: &mut Vec<(String, String)>) -> Result<
         if path.is_dir() {
             collect(top, &path, files)?;
         } else if path.is_file() {
+            println!("cargo:rerun-if-changed={}", path.display());
             let rel = path.strip_prefix(top).map_err(|e| e.to_string())?;
             let name = rel
                 .iter()
                 .map(|part| part.to_string_lossy())
                 .collect::<Vec<_>>()
                 .join("/");
-            let full = path.to_str().ok_or("a vendor path is not UTF-8")?;
+            let full = path.to_str().ok_or("an embedded asset path is not UTF-8")?;
             files.push((name, full.to_string()));
         }
     }

@@ -63,9 +63,11 @@ mod filesystem;
 mod gaia_api;
 mod git;
 mod guard;
+mod hud;
 mod ollama;
 mod proxy;
 mod reach;
+mod spore;
 mod squirrel;
 mod terminal;
 mod tools;
@@ -107,20 +109,25 @@ pub struct AppState {
     pub allowed_hosts: Vec<String>,
     /// The model list and when it was read (see `brain::models`)
     pub models: tokio::sync::Mutex<Option<(std::time::Instant, serde_json::Value)>>,
+    /// HUD data/static repo on disk (fallback/override beside embedded HUD)
+    pub hud_repo: PathBuf,
+    /// Trinocular chiasm rooms for the built-in HUD
+    pub hud_rooms: std::sync::Mutex<std::collections::HashMap<String, hud::chiasm::ChiasmRoom>>,
 }
 
 /// What `--help` prints.
 const HELP: &str = "\
-Gaia IDE: the editor, served by this one program to its window or to this
-device's browser.
+Gaia IDE (ecoBin + lithoSpore): the editor and full HUD in one binary.
 
-Usage: gaia-ide            start it and open its window, or its page in the
-                           browser when the window program is not here (when
-                           it is already running, open that one's)
-       gaia-ide --help     print this
-       gaia-ide --version  print the version
+Usage: gaia-ide                                   start IDE + HUD and open face
+       gaia-ide server [--port N] [--bind IP] [--repo DIR]
+                                                  run headless (UniBin server mode)
+       gaia-ide doctor                            check embedded vendor, HUD, mesh & services
+       gaia-ide spore | validate | verify         verify BLAKE3SUMS & record liveSpore.json
+       gaia-ide version | --version               print the version
+       gaia-ide --help                            print this
 
-It takes no other arguments. Settings are read from the environment:
+Settings are also read from the environment:
   GAIA_IDE_PORT        port to listen on (default 3142)
   GAIA_IDE_BIND        address to listen on (default 127.0.0.1)
   GAIA_IDE_ROOTS       folders the IDE may open, separated by ':'
@@ -136,59 +143,181 @@ It takes no other arguments. Settings are read from the environment:
   GAIA_IDE_HOSTS       more host names the page may be reached by
   GAIA_IDE_SHELL       the shell the terminal runs
   GAIA_IDE_VENDOR      folder of editor scripts, when not built in
+  GAIA_IDE_HUD_REPO    folder overriding embedded HUD static/data assets
 ";
 
-/// Read the command line. `Ok(Some(text))`: print the text and end.
-/// `Ok(None)`: start. `Err`: say what is wrong and end.
-///
-/// Anything unknown is refused, so that a mistyped word never starts the
-/// server or opens a browser window.
-fn arguments(mut given: impl Iterator<Item = String>) -> Result<Option<String>, String> {
-    match (given.next().as_deref(), given.next()) {
-        (None, _) => Ok(None),
-        (Some("--help" | "-h" | "help"), None) => Ok(Some(HELP.to_string())),
-        (Some("--version" | "-V"), None) => {
-            Ok(Some(format!("gaia-ide {}\n", env!("CARGO_PKG_VERSION"))))
+/// Parsed CLI command (UniBin + lithoSpore).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Command {
+    /// Print text and exit 0.
+    Print(String),
+    /// Run the IDE + HUD server (default or `server` subcommand).
+    Serve {
+        headless: bool,
+        port: Option<u16>,
+        bind: Option<std::net::IpAddr>,
+        repo: Option<PathBuf>,
+    },
+    /// Run `gaia-ide doctor`.
+    Doctor,
+    /// Run `lithoSpore` verification / provenance.
+    Spore(spore::SporeMode),
+}
+
+/// Read the command line (including `argv[0]` symlink dispatch for `lithoSpore`).
+fn parse_cli(argv0: Option<&str>, args: &[String]) -> Result<Command, String> {
+    if args.is_empty() {
+        if let Some(stem) = argv0.and_then(|s| Path::new(s).file_stem().and_then(|n| n.to_str())) {
+            match stem {
+                "validate" => return Ok(Command::Spore(spore::SporeMode::Validate)),
+                "verify" => return Ok(Command::Spore(spore::SporeMode::Verify)),
+                "spore" => return Ok(Command::Spore(spore::SporeMode::Status)),
+                _ => {}
+            }
         }
-        (Some(word), _) => Err(format!(
-            "gaia-ide does not take '{word}'. It is set through the environment; see gaia-ide --help."
+        return Ok(Command::Serve {
+            headless: false,
+            port: None,
+            bind: None,
+            repo: None,
+        });
+    }
+
+    match (args[0].as_str(), args.len()) {
+        ("--help" | "-h" | "help", 1) => Ok(Command::Print(HELP.to_string())),
+        ("--version" | "-V" | "version", 1) => {
+            Ok(Command::Print(format!("gaia-ide {}\n", env!("CARGO_PKG_VERSION"))))
+        }
+        ("doctor", 1) => Ok(Command::Doctor),
+        ("validate", 1) => Ok(Command::Spore(spore::SporeMode::Validate)),
+        ("verify", 1) => Ok(Command::Spore(spore::SporeMode::Verify)),
+        ("spore", 1) => Ok(Command::Spore(spore::SporeMode::Status)),
+        ("server", _) => {
+            let mut port = None;
+            let mut bind = None;
+            let mut repo = None;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--port" if i + 1 < args.len() => {
+                        port = Some(
+                            args[i + 1]
+                                .parse::<u16>()
+                                .map_err(|_| format!("invalid --port '{}'", args[i + 1]))?,
+                        );
+                        i += 2;
+                    }
+                    "--bind" if i + 1 < args.len() => {
+                        bind = Some(
+                            args[i + 1]
+                                .parse::<std::net::IpAddr>()
+                                .map_err(|_| format!("invalid --bind '{}'", args[i + 1]))?,
+                        );
+                        i += 2;
+                    }
+                    "--repo" if i + 1 < args.len() => {
+                        repo = Some(PathBuf::from(&args[i + 1]));
+                        i += 2;
+                    }
+                    other => {
+                        return Err(format!(
+                            "gaia-ide server does not take '{other}'; see gaia-ide --help."
+                        ));
+                    }
+                }
+            }
+            Ok(Command::Serve {
+                headless: true,
+                port,
+                bind,
+                repo,
+            })
+        }
+        _ => Err(format!(
+            "gaia-ide does not take '{}'; see gaia-ide --help.",
+            args[0]
         )),
     }
 }
 
 fn main() {
-    match arguments(std::env::args().skip(1)) {
-        Ok(None) => {}
-        Ok(Some(text)) => {
-            print!("{text}");
-            return;
-        }
+    let mut raw = std::env::args();
+    let argv0 = raw.next();
+    let rest: Vec<String> = raw.collect();
+
+    let cmd = match parse_cli(argv0.as_deref(), &rest) {
+        Ok(c) => c,
         Err(why) => {
             eprintln!("{why}");
             std::process::exit(2);
         }
+    };
+
+    match cmd {
+        Command::Print(text) => {
+            print!("{text}");
+        }
+        Command::Spore(mode) => {
+            std::process::exit(spore::run_spore(mode));
+        }
+        Command::Doctor => {
+            let rt = tokio::runtime::Runtime::new().unwrap_or_else(|e| {
+                eprintln!("Failed to create tokio runtime: {e}");
+                std::process::exit(1);
+            });
+            std::process::exit(rt.block_on(spore::run_doctor()));
+        }
+        Command::Serve {
+            headless,
+            port,
+            bind,
+            repo,
+        } => {
+            tracing_subscriber::fmt()
+                .with_env_filter(
+                    tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                        "gaia_ide=info,tower_http=warn".parse().unwrap_or_default()
+                    }),
+                )
+                .init();
+
+            let rt = tokio::runtime::Runtime::new().unwrap_or_else(|e| {
+                eprintln!("Failed to create tokio runtime: {e}");
+                std::process::exit(1);
+            });
+
+            rt.block_on(async_main(headless, port, bind, repo));
+        }
     }
-
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "gaia_ide=info,tower_http=warn".parse().unwrap_or_default()),
-        )
-        .init();
-
-    let rt = tokio::runtime::Runtime::new().unwrap_or_else(|e| {
-        eprintln!("Failed to create tokio runtime: {e}");
-        std::process::exit(1);
-    });
-
-    rt.block_on(async_main());
 }
 
-async fn async_main() {
-    info!("🌿 Gaia IDE — Sovereign Agentic Editor");
+#[allow(clippy::too_many_lines, reason = "top-level server boot sequence")]
+async fn async_main(
+    headless: bool,
+    port_override: Option<u16>,
+    bind_override: Option<std::net::IpAddr>,
+    repo_override: Option<PathBuf>,
+) {
+    info!("🌿 Gaia IDE — Sovereign Agentic Editor + Embedded HUD (ecoBin)");
     info!("   AGPL-3.0 · No fees · No cloud · Forever free");
 
-    let config = Config::from_env();
+    let mut config = Config::from_env();
+    if let Some(p) = port_override {
+        config.port = p;
+    }
+    if let Some(b) = bind_override {
+        config.bind = b;
+    }
+    if headless {
+        config.face = config::Face::Nothing;
+    }
+    let hud_repo = repo_override.unwrap_or_else(hud::discover_repo);
+    info!(
+        "HUD: embedded={} ({} assets) · repo={}",
+        hud::embedded(),
+        hud::embedded_count(),
+        hud_repo.display()
+    );
     for root in &config.roots {
         info!("workspace root: {}", root.display());
     }
@@ -237,6 +366,8 @@ async fn async_main() {
         token,
         allowed_hosts,
         models: tokio::sync::Mutex::new(None),
+        hud_repo,
+        hud_rooms: std::sync::Mutex::new(std::collections::HashMap::new()),
     });
 
     let app = router(state, &vendor_dir);
@@ -331,6 +462,8 @@ fn router(state: Arc<AppState>, vendor_dir: &Path) -> Router {
         .route("/gaia/identity", get(gaia_api::identity))
         .route("/gaia/feed.rss", get(gaia_api::rss))
         .route("/v1/{*path}", get(proxy::openai_compat_proxy).post(proxy::openai_compat_proxy));
+    // Built-in HUD pages, static assets, and pure-Rust HUD APIs
+    let routes = hud::routes(routes);
     // Monaco and xterm, from inside the binary or from disk. No CDN.
     vendor::routes(routes, vendor_dir)
         .layer(middleware::from_fn_with_state(state.clone(), guard::guard))
@@ -411,7 +544,7 @@ fn content_policy(hosts: &[String]) -> HeaderValue {
     let policy = format!(
         "default-src 'self'; script-src 'self' 'unsafe-inline' blob:; worker-src 'self' blob:; \
          style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; \
-         connect-src 'self' {}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+         frame-src 'self'; connect-src 'self' {}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
         sockets.join(" ")
     );
     HeaderValue::from_str(&policy)
@@ -608,7 +741,7 @@ async fn shutdown_signal() {
 mod tests {
     use std::time::Duration;
 
-    use super::{arguments, open_window};
+    use super::{Command, open_window, parse_cli};
 
     /// A folder of this test's own; gone when the test is done with it.
     struct Scratch(std::path::PathBuf);
@@ -698,22 +831,50 @@ mod tests {
         );
     }
 
-    fn given(words: &[&str]) -> Result<Option<String>, String> {
-        arguments(words.iter().map(ToString::to_string))
+    fn given(words: &[&str]) -> Result<Command, String> {
+        let owned: Vec<String> = words.iter().map(ToString::to_string).collect();
+        parse_cli(Some("gaia-ide"), &owned)
     }
 
     #[test]
-    fn only_no_arguments_starts_the_ide() {
-        assert_eq!(given(&[]), Ok(None));
+    fn cli_handles_unibin_and_lithospore_modes() {
+        assert_eq!(
+            given(&[]),
+            Ok(Command::Serve {
+                headless: false,
+                port: None,
+                bind: None,
+                repo: None,
+            })
+        );
         for help in ["--help", "-h", "help"] {
-            let text = given(&[help]).unwrap().unwrap();
+            let Command::Print(text) = given(&[help]).unwrap() else {
+                panic!("expected help text");
+            };
             assert!(text.contains("GAIA_IDE_PORT"), "{text}");
         }
-        assert!(
-            given(&["--version"])
-                .unwrap()
-                .unwrap()
-                .starts_with("gaia-ide ")
+        let Command::Print(ver) = given(&["--version"]).unwrap() else {
+            panic!("expected version");
+        };
+        assert!(ver.starts_with("gaia-ide "));
+        assert_eq!(given(&["doctor"]), Ok(Command::Doctor));
+        assert_eq!(
+            given(&["validate"]),
+            Ok(Command::Spore(crate::spore::SporeMode::Validate))
+        );
+        assert_eq!(
+            given(&["server", "--port", "3149"]),
+            Ok(Command::Serve {
+                headless: true,
+                port: Some(3149),
+                bind: None,
+                repo: None,
+            })
+        );
+        // argv[0] symlink dispatch (lithoSpore standard)
+        assert_eq!(
+            parse_cli(Some("/media/usb/validate"), &[]),
+            Ok(Command::Spore(crate::spore::SporeMode::Validate))
         );
         // A mistyped or unknown word must not start anything.
         for words in [

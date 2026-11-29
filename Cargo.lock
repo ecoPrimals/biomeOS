@@ -1674,6 +1674,7 @@ dependencies = [
  "axum",
  "biomeos-core",
  "biomeos-types",
+ "blake3",
  "chrono",
  "http-body-util",
  "hyper",
