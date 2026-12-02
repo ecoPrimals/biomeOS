@@ -77,6 +77,14 @@ subcommand = "server"
 [profiles.toadstool.env_vars]
 TOADSTOOL_FAMILY_ID = "$family_id"
 
+[profiles.gaia-hud]
+subcommand = ""
+pass_socket_flag = false
+[profiles.gaia-hud.env_vars]
+PRIMAL_BIND_MODE = "tcp"
+GAIA_HUD_PORT = "8095"
+GAIA_HOME = "biomeOS"
+
 [profiles.squirrel]
 subcommand = "server"
 pass_ai_model = true

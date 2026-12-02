@@ -18,6 +18,9 @@ env_socket = "PRIMAL_SOCKET"
 
 [profiles.beardog]
 # Gold standard — CLI flags only, inherits all defaults
+[profiles.beardog.extra_env]
+FAMILY_SEED = "04F60FC975E7FAE36335032FA1335B33ABCA230F357807E18E9C95E7D012536E"
+BEARDOG_FAMILY_SEED = "04F60FC975E7FAE36335032FA1335B33ABCA230F357807E18E9C95E7D012536E"
 
 [profiles.squirrel]
 pass_family_id = false
@@ -44,3 +47,11 @@ FAMILY_ID = "$family_id"
 
 [profiles.toadstool]
 # Same as default
+
+[profiles.gaia-hud]
+pass_family_id = false
+socket_flag = "--repo"
+[profiles.gaia-hud.extra_env]
+GAIA_HUD_PORT = "8095"
+PRIMAL_BIND_MODE = "tcp"
+GAIA_HOME = "biomeOS"

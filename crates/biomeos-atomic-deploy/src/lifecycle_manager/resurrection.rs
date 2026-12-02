@@ -147,7 +147,20 @@ impl LifecycleManager {
                     }
                 }
 
-                #[cfg(not(unix))]
+                #[cfg(windows)]
+                {
+                    // /T takes the child tree with it; without a kill here every
+                    // resurrection leaks the previous process.
+                    let status = tokio::process::Command::new("taskkill")
+                        .args(["/PID", &pid.to_string(), "/T", "/F"])
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .status()
+                        .await;
+                    return Ok(status.is_ok_and(|s| s.success()));
+                }
+
+                #[cfg(not(any(unix, windows)))]
                 {
                     let _ = pid;
                 }

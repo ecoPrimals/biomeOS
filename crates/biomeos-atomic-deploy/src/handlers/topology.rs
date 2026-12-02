@@ -39,6 +39,34 @@ struct CapabilityQueryResult {
     error: Option<String>,
 }
 
+/// Sockets whose last probe failed. Topology is polled every few seconds, so a
+/// dead socket warns once, stays at debug while it stays dead, and warns again
+/// only after it has answered in between.
+fn failing_sockets() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static FAILING: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    FAILING.get_or_init(Default::default)
+}
+
+fn probe_failure(socket_path: &str, msg: &str) {
+    let first = failing_sockets()
+        .lock()
+        .map_or(true, |mut f| f.insert(socket_path.to_string()));
+    if first {
+        warn!("capabilities probe {socket_path}: {msg} (repeats logged at debug)");
+    } else {
+        debug!("capabilities probe {socket_path}: {msg}");
+    }
+}
+
+fn probe_recovered(socket_path: &str) {
+    if let Ok(mut f) = failing_sockets().lock() {
+        if f.remove(socket_path) {
+            info!("capabilities probe {socket_path}: answering again");
+        }
+    }
+}
+
 /// Topology handler for system discovery and metrics.
 #[derive(Clone)]
 pub struct TopologyHandler {
@@ -209,7 +237,7 @@ impl TopologyHandler {
                 Ok(Ok(resp)) => resp,
                 Ok(Err(e)) => {
                     let msg = format!("connect failed: {e}");
-                    warn!("capabilities probe {}: {}", socket_path, msg);
+                    probe_failure(socket_path, &msg);
                     return CapabilityQueryResult {
                         capabilities: vec![],
                         error: Some(msg),
@@ -217,7 +245,7 @@ impl TopologyHandler {
                 }
                 Err(_) => {
                     let msg = "connect timed out after 500ms".to_string();
-                    warn!("capabilities probe {}: {}", socket_path, msg);
+                    probe_failure(socket_path, &msg);
                     return CapabilityQueryResult {
                         capabilities: vec![],
                         error: Some(msg),
@@ -250,6 +278,7 @@ impl TopologyHandler {
                     &resp,
                 );
             if !caps.is_empty() {
+                probe_recovered(socket_path);
                 return CapabilityQueryResult {
                     capabilities: caps,
                     error: None,
@@ -408,7 +437,7 @@ impl TopologyHandler {
     ///
     /// JSON-RPC method: `topology.primals`
     pub async fn get_primals(&self) -> Result<Value> {
-        info!("📊 Neural API: get_primals called");
+        tracing::debug!("📊 Neural API: get_primals called");
 
         let primals = self.discover_active_primals().await?;
 

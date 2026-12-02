@@ -241,7 +241,12 @@ impl NeuralApiServer {
             }
         }
 
-        if total_primals > 0 {
+        // Discovery reruns every 30s; only a change in what it found is news.
+        static LAST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+        let changed = LAST.swap(total_primals, std::sync::atomic::Ordering::Relaxed) != total_primals;
+        if !changed {
+            debug!("🔍 Auto-discovery: unchanged ({total_primals} primals, {total_caps} capabilities)");
+        } else if total_primals > 0 {
             info!(
                 "✅ Auto-discovery registered {} capabilities from {} primals",
                 total_caps, total_primals

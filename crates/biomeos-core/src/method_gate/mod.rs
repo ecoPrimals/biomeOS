@@ -217,15 +217,30 @@ impl MethodGate {
     }
 
     fn handle_no_token(&self, method: &str, caller: &CallerContext) -> Result<(), JsonRpcError> {
+        /// Pollers repeat the same unauthenticated call every few seconds; one warning per
+        /// method shows the exposure without burying the rest of the log.
+        fn first_unauthenticated(method: &str) -> bool {
+            static SEEN: std::sync::OnceLock<
+                std::sync::Mutex<std::collections::HashSet<String>>,
+            > = std::sync::OnceLock::new();
+            SEEN.get_or_init(Default::default)
+                .lock()
+                .map_or(true, |mut seen| seen.insert(method.to_string()))
+        }
+
         match self.mode {
             EnforcementMode::Permissive => {
-                tracing::warn!(
-                    method,
-                    caller_uid = caller.peer.as_ref().map(|p| p.uid),
-                    caller_pid = caller.peer.as_ref().and_then(|p| p.pid),
-                    origin = ?caller.origin,
-                    "method gate: unauthenticated call to protected method (permissive — allowing)"
-                );
+                if first_unauthenticated(method) {
+                    tracing::warn!(
+                        method,
+                        caller_uid = caller.peer.as_ref().map(|p| p.uid),
+                        caller_pid = caller.peer.as_ref().and_then(|p| p.pid),
+                        origin = ?caller.origin,
+                        "method gate: unauthenticated call to protected method (permissive — allowing; further calls logged at debug)"
+                    );
+                } else {
+                    tracing::debug!(method, "method gate: unauthenticated call (permissive)");
+                }
                 Ok(())
             }
             EnforcementMode::Enforced => {
