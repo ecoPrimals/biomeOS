@@ -88,7 +88,7 @@ struct GateProfile {
 /// Priority:
 /// 1. `BIOMEOS_ECOSYSTEM_MANIFEST` env var
 /// 2. `params.manifest_path` from the JSON-RPC call
-/// 3. Walk up from CWD looking for `infra/wateringHole/ecosystem_manifest.toml`
+/// 3. Walk up from CWD looking for `ecoPrimals/wateringHole/ecosystem_manifest.toml`
 fn resolve_manifest_path(params: &Option<Value>) -> Option<PathBuf> {
     if let Ok(p) = std::env::var(vars::ECOSYSTEM_MANIFEST_PATH) {
         let path = PathBuf::from(p);
@@ -111,11 +111,14 @@ fn resolve_manifest_path(params: &Option<Value>) -> Option<PathBuf> {
     walk_up_for_manifest()
 }
 
-/// Walk up from CWD looking for `infra/wateringHole/ecosystem_manifest.toml`.
+/// Walk up from CWD looking for `ecoPrimals/wateringHole/ecosystem_manifest.toml`.
 fn walk_up_for_manifest() -> Option<PathBuf> {
     let mut dir = std::env::current_dir().ok()?;
     for _ in 0..8 {
-        let candidate = dir.join("infra/wateringHole/ecosystem_manifest.toml");
+        let candidate = {
+            let canonical = dir.join("ecoPrimals/wateringHole/ecosystem_manifest.toml");
+            if canonical.is_file() { canonical } else { dir.join("infra/wateringHole/ecosystem_manifest.toml") }
+        };
         if candidate.exists() {
             return Some(candidate);
         }

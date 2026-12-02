@@ -80,11 +80,14 @@ fn resolve_manifest_path() -> Option<PathBuf> {
     walk_up_for_manifest()
 }
 
-/// Walk up from CWD looking for `infra/wateringHole/ecosystem_manifest.toml`.
+/// Walk up from CWD looking for `ecoPrimals/wateringHole/ecosystem_manifest.toml`.
 fn walk_up_for_manifest() -> Option<PathBuf> {
     let mut dir = std::env::current_dir().ok()?;
     for _ in 0..8 {
-        let candidate = dir.join("infra/wateringHole/ecosystem_manifest.toml");
+        let candidate = {
+            let canonical = dir.join("ecoPrimals/wateringHole/ecosystem_manifest.toml");
+            if canonical.is_file() { canonical } else { dir.join("infra/wateringHole/ecosystem_manifest.toml") }
+        };
         if candidate.is_file() {
             return Some(candidate);
         }
