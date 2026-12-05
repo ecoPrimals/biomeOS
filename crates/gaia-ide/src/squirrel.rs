@@ -41,7 +41,25 @@ pub enum Miss {
 
 /// How to reach squirrel on this device: a real unix socket path, or a
 /// pseudo-path `tcp:HOST:PORT` for JSON-RPC over TCP (Windows + LAN).
+///
+/// Tower law: when `GAIA_IDE_BRAIN=engine` or `GAIA_TOWER_ATOMIC=1`, do **not**
+/// auto-dial raw squirrel TCP/UDS — songBird `:7780` dissolves transport and
+/// the IDE cooks through the drawbridge. Explicit `GAIA_IDE_SQUIRREL` still wins.
 pub fn socket() -> Option<PathBuf> {
+    if let Ok(v) = std::env::var("GAIA_IDE_SQUIRREL") {
+        if let Some(p) = normalize_tcp(&v) {
+            return Some(p);
+        }
+        let p = PathBuf::from(v);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    let tower = std::env::var("GAIA_TOWER_ATOMIC").ok().as_deref() == Some("1")
+        || std::env::var("GAIA_IDE_BRAIN").ok().as_deref() == Some("engine");
+    if tower {
+        return None;
+    }
     #[cfg(unix)]
     {
         let path = crate::config::runtime_dir().join("squirrel.sock");

@@ -35,6 +35,14 @@ tcp_listen_flag = "--listen"
 [profiles.songbird.extra_env]
 BEARDOG_MODE = "direct"
 SONGBIRD_SECURITY_PROVIDER = "beardog"
+# Tower ATOMIC interphase — Cursor/OpenAI mouth via drawbridge → fleet (not loca.lt direct)
+SONGBIRD_DRAWBRIDGE_ADDR = "0.0.0.0:7780"
+SONGBIRD_DRAWBRIDGE_ROUTES = "/v1=gaia-fleet!public,/api=gaia-fleet-api!public"
+SONGBIRD_PROXY_ROUTES = "gaia-fleet=http://127.0.0.1:11435/v1,gaia-fleet-api=http://127.0.0.1:11435/api"
+SONGBIRD_DRAWBRIDGE_PUBLIC_PATHS = "/v1,/api,/jsonrpc"
+# Windows dissolve: songBird IPC over localhost TCP (UDS on unix)
+# SONGBIRD_IPC_LISTEN = "127.0.0.1:9901"
+SONGBIRD_DRAWBRIDGE_PUBLIC_PATHS = "/v1"
 [profiles.songbird.env_sockets]
 BEARDOG_SOCKET = "beardog"
 SECURITY_PROVIDER_SOCKET = "beardog"
