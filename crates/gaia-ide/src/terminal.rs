@@ -53,19 +53,29 @@ pub async fn terminal(
     ws.on_upgrade(move |socket| unix::session(socket, shell, cwd, cols, rows))
 }
 
-/// Terminals need a pty, which this platform does not offer here.
+/// Windows: pipe-backed PowerShell (no ConPTY yet). Enough for redox shells;
+/// resize is a no-op. Prefer unix pty when present.
 #[cfg(not(unix))]
 pub async fn terminal(
-    State(_state): State<Arc<AppState>>,
-    Query(_params): Query<TermParams>,
-    _ws: WebSocketUpgrade,
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<TermParams>,
+    ws: WebSocketUpgrade,
 ) -> Response {
-    use axum::response::IntoResponse;
-    (
-        axum::http::StatusCode::NOT_IMPLEMENTED,
-        "the terminal panel needs a unix pty",
-    )
-        .into_response()
+    use crate::filesystem::{Want, resolve};
+
+    let cwd = params
+        .cwd
+        .as_deref()
+        .and_then(|raw| resolve(&state.config.roots, raw, Want::Existing).ok())
+        .filter(|p| p.is_dir())
+        .or_else(|| state.config.roots.first().cloned())
+        .unwrap_or_else(crate::config::home);
+    let shell = if state.config.shell == "/bin/bash" || state.config.shell.is_empty() {
+        "powershell.exe".to_string()
+    } else {
+        state.config.shell.clone()
+    };
+    ws.on_upgrade(move |socket| windows::session(socket, shell, cwd))
 }
 
 #[cfg(unix)]
@@ -167,6 +177,116 @@ mod unix {
         let _ = child.start_kill();
         let code = child.wait().await.ok().and_then(|s| s.code());
         info!("terminal: shell ended (code {code:?})");
+        let bye = serde_json::json!({ "t": "x", "code": code }).to_string();
+        let _ = socket.send(Message::Text(bye.into())).await;
+        let _ = socket.send(Message::Close(None)).await;
+    }
+}
+
+#[cfg(not(unix))]
+mod windows {
+    use std::path::PathBuf;
+    use std::process::Stdio;
+
+    use axum::body::Bytes;
+    use axum::extract::ws::{Message, WebSocket};
+    use serde::Deserialize;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::process::Command;
+    use tracing::{info, warn};
+
+    #[derive(Deserialize)]
+    #[serde(tag = "t")]
+    enum FromBrowser {
+        #[serde(rename = "i")]
+        Input { d: String },
+        #[serde(rename = "r")]
+        Resize { cols: u16, rows: u16 },
+    }
+
+    pub(super) async fn session(mut socket: WebSocket, shell: String, cwd: PathBuf) {
+        let mut child = match Command::new(&shell)
+            .current_dir(&cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env("GAIA_IDE", "1")
+            .kill_on_drop(true)
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                warn!("terminal: cannot start {shell}: {e}");
+                let note = format!("\r\ncannot start {shell}: {e}\r\n");
+                let _ = socket.send(Message::Binary(Bytes::from(note))).await;
+                return;
+            }
+        };
+        info!("terminal(win-pipe): {shell} in {} (pid {:?})", cwd.display(), child.id());
+        let mut stdin = match child.stdin.take() {
+            Some(s) => s,
+            None => return,
+        };
+        let mut stdout = match child.stdout.take() {
+            Some(s) => s,
+            None => return,
+        };
+        let mut stderr = match child.stderr.take() {
+            Some(s) => s,
+            None => return,
+        };
+
+        let hello = format!(
+            "\r\n\x1b[2m[gaia-ide windows pipe shell · no ConPTY yet · cwd {}]\x1b[0m\r\n",
+            cwd.display()
+        );
+        let _ = socket.send(Message::Binary(Bytes::from(hello))).await;
+
+        let mut out_buf = vec![0u8; 16 * 1024];
+        let mut err_buf = vec![0u8; 8 * 1024];
+        loop {
+            tokio::select! {
+                read = stdout.read(&mut out_buf) => match read {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if socket.send(Message::Binary(Bytes::copy_from_slice(&out_buf[..n]))).await.is_err() {
+                            break;
+                        }
+                    }
+                },
+                read = stderr.read(&mut err_buf) => match read {
+                    Ok(0) => {}
+                    Err(_) => break,
+                    Ok(n) => {
+                        if socket.send(Message::Binary(Bytes::copy_from_slice(&err_buf[..n]))).await.is_err() {
+                            break;
+                        }
+                    }
+                },
+                msg = socket.recv() => match msg {
+                    Some(Ok(Message::Text(text))) => match serde_json::from_str(text.as_str()) {
+                        Ok(FromBrowser::Input { d }) => {
+                            if stdin.write_all(d.as_bytes()).await.is_err() {
+                                break;
+                            }
+                        }
+                        Ok(FromBrowser::Resize { .. }) => {}
+                        Err(_) => {}
+                    },
+                    Some(Ok(Message::Binary(bytes))) => {
+                        if stdin.write_all(&bytes).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                    Some(Ok(_)) => {}
+                },
+            }
+        }
+        drop(stdin);
+        let _ = child.start_kill();
+        let code = child.wait().await.ok().and_then(|s| s.code());
+        info!("terminal(win-pipe): ended code={code:?}");
         let bye = serde_json::json!({ "t": "x", "code": code }).to_string();
         let _ = socket.send(Message::Text(bye.into())).await;
         let _ = socket.send(Message::Close(None)).await;

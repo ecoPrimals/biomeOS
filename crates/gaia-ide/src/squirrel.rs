@@ -2,11 +2,18 @@
 // Copyright 2025-2026 ecoPrimals Project
 
 //! A client for squirrel, the organism's tool hub: one JSON-RPC 2.0 request
-//! per connection, one line each way, over squirrel's unix socket.
+//! per connection, one line each way.
+//!
+//! Transport:
+//! - Unix: `…/squirrel.sock` (AF_UNIX)
+//! - Windows / any gate: `tcp:127.0.0.1:PORT` via `GAIA_IDE_SQUIRREL`,
+//!   `SQUIRREL_TCP`, or `runtime/squirrel-ipc-port`
 
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 
 use crate::ollama::Turn;
@@ -32,29 +39,143 @@ pub enum Miss {
     Failed(String),
 }
 
-/// Squirrel's socket, when squirrel is running on this device.
+/// How to reach squirrel on this device: a real unix socket path, or a
+/// pseudo-path `tcp:HOST:PORT` for JSON-RPC over TCP (Windows + LAN).
 pub fn socket() -> Option<PathBuf> {
-    let path = crate::config::runtime_dir().join("squirrel.sock");
-    path.exists().then_some(path)
+    #[cfg(unix)]
+    {
+        let path = crate::config::runtime_dir().join("squirrel.sock");
+        if path.exists() {
+            return Some(path);
+        }
+    }
+    tcp_pseudo_path()
+}
+
+fn tcp_pseudo_path() -> Option<PathBuf> {
+    for key in ["GAIA_IDE_SQUIRREL", "SQUIRREL_TCP", "SQUIRREL_RPC"] {
+        if let Ok(v) = std::env::var(key) {
+            if let Some(p) = normalize_tcp(&v) {
+                return Some(p);
+            }
+        }
+    }
+    // runtime/squirrel-ipc-port next to Gaia root, or XDG/temp biomeos
+    let candidates = [
+        std::env::var_os("GAIA_ROOT").map(PathBuf::from),
+        std::env::var_os("USERPROFILE")
+            .map(|u| PathBuf::from(u).join("Desktop").join("Gaia")),
+        Some(crate::config::runtime_dir()),
+        std::env::current_dir().ok(),
+    ];
+    for base in candidates.into_iter().flatten() {
+        let file = base.join("runtime").join("squirrel-ipc-port");
+        if let Ok(raw) = std::fs::read_to_string(&file) {
+            if let Some(p) = normalize_tcp(raw.trim()) {
+                return Some(p);
+            }
+        }
+        let file2 = base.join("squirrel-ipc-port");
+        if let Ok(raw) = std::fs::read_to_string(&file2) {
+            if let Some(p) = normalize_tcp(raw.trim()) {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn normalize_tcp(raw: &str) -> Option<PathBuf> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let addr = if let Some(rest) = s.strip_prefix("tcp:") {
+        rest.trim().to_string()
+    } else if s.starts_with("127.") || s.starts_with('[') || s.contains(':') {
+        // bare host:port
+        s.to_string()
+    } else {
+        return None;
+    };
+    // quick sanity: need host:port
+    if !addr.contains(':') {
+        return None;
+    }
+    Some(PathBuf::from(format!("tcp:{addr}")))
+}
+
+fn is_tcp(path: &Path) -> bool {
+    path.to_string_lossy().starts_with("tcp:")
+}
+
+fn tcp_addr(path: &Path) -> Option<String> {
+    path.to_string_lossy()
+        .strip_prefix("tcp:")
+        .map(str::trim)
+        .map(str::to_string)
+}
+
+/// Duplex stream to squirrel (TCP everywhere; Unix socket on unix).
+enum Hub {
+    Tcp(TcpStream),
+    #[cfg(unix)]
+    Unix(tokio::net::UnixStream),
+}
+
+impl Hub {
+    async fn connect(path: &Path) -> Result<Self, String> {
+        if is_tcp(path) {
+            let addr = tcp_addr(path).ok_or_else(|| "bad tcp squirrel path".to_string())?;
+            let stream = TcpStream::connect(&addr)
+                .await
+                .map_err(|e| format!("cannot reach squirrel at {addr}: {e}"))?;
+            return Ok(Self::Tcp(stream));
+        }
+        #[cfg(unix)]
+        {
+            let stream = tokio::net::UnixStream::connect(path)
+                .await
+                .map_err(|e| format!("cannot reach squirrel: {e}"))?;
+            return Ok(Self::Unix(stream));
+        }
+        #[cfg(not(unix))]
+        {
+            Err(
+                "squirrel unix socket is not available on this platform — set GAIA_IDE_SQUIRREL=tcp:127.0.0.1:PORT"
+                    .to_string(),
+            )
+        }
+    }
+
+    fn into_split(
+        self,
+    ) -> (
+        Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+        Box<dyn tokio::io::AsyncWrite + Unpin + Send>,
+    ) {
+        match self {
+            Self::Tcp(s) => {
+                let (r, w) = s.into_split();
+                (Box::new(r), Box::new(w))
+            }
+            #[cfg(unix)]
+            Self::Unix(s) => {
+                let (r, w) = s.into_split();
+                (Box::new(r), Box::new(w))
+            }
+        }
+    }
 }
 
 /// Call one squirrel method and return its result.
-#[cfg(unix)]
 pub async fn rpc(socket: &Path, method: &str, params: Value) -> Result<Value, String> {
-    use std::time::Duration;
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-
-    /// Longest one call may take. Squirrel's own scan of its peers takes
-    /// about thirty seconds, so this is twice that.
-    const PATIENCE: Duration = Duration::from_secs(60);
-    /// Largest answer accepted.
+    const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
     const MAX_ANSWER: u64 = 4 * 1024 * 1024;
 
     let exchange = async {
-        let stream = tokio::net::UnixStream::connect(socket)
-            .await
-            .map_err(|e| format!("cannot reach squirrel: {e}"))?;
-        let (reading, mut writing) = stream.into_split();
+        let hub = Hub::connect(socket).await?;
+        let (reading, mut writing) = hub.into_split();
 
         let request =
             serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
@@ -97,33 +218,18 @@ pub async fn rpc(socket: &Path, method: &str, params: Value) -> Result<Value, St
 }
 
 /// Continue a conversation through squirrel (`ai.chat` with `messages`).
-///
-/// `body` is the engine's own chat request (`model`, `messages`, `tools`,
-/// `options`), with `speaker`: who wrote the last user message (`"human"`,
-/// or `"program"` for this IDE's own words), which squirrel's dignity look
-/// weighs it by. Squirrel picks the provider that has the model. Each piece of
-/// text is sent on `events` as `{"t":"delta","text":...}` as it arrives.
-/// Dropping the returned future hangs up, and squirrel then stops the model.
-#[cfg(unix)]
 pub async fn chat_stream(
     socket: &Path,
     body: &Value,
     events: &mpsc::Sender<Value>,
 ) -> Result<Carried, Miss> {
-    use std::time::Duration;
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-
-    /// Longest silence. Squirrel has its own, shorter patience with the
-    /// engine (a cold model loading, a card being cleared and the request
-    /// sent again), so this only ends a squirrel that has stopped.
-    const SILENCE: Duration = Duration::from_secs(660);
-    /// Largest answer accepted, pieces and all.
+    const SILENCE: std::time::Duration = std::time::Duration::from_secs(660);
     const MAX_ANSWER: u64 = 32 * 1024 * 1024;
 
-    let stream = tokio::net::UnixStream::connect(socket)
+    let hub = Hub::connect(socket)
         .await
-        .map_err(|e| Miss::CannotCarry(format!("squirrel is not answering: {e}")))?;
-    let (reading, mut writing) = stream.into_split();
+        .map_err(Miss::CannotCarry)?;
+    let (reading, mut writing) = hub.into_split();
 
     let mut params = serde_json::json!({ "stream": true });
     for field in ["model", "messages", "tools", "options", "speaker"] {
@@ -150,8 +256,6 @@ pub async fn chat_stream(
             .map_err(|_| Miss::Failed("squirrel stopped answering".to_string()))?;
         match read {
             Ok(n) if n > 0 => {}
-            // Before anything was told, squirrel going away (a restart,
-            // say) has cost nothing yet.
             _ if !told => {
                 return Err(Miss::CannotCarry(
                     "squirrel closed the connection without answering".to_string(),
@@ -177,7 +281,7 @@ pub async fn chat_stream(
             continue;
         }
         if said.get("id").is_none() {
-            continue; // some other notification
+            continue;
         }
         if let Some(error) = said.get("error").filter(|e| !e.is_null()) {
             return Err(refusal(error));
@@ -197,7 +301,6 @@ pub async fn chat_stream(
     }
 }
 
-/// What squirrel's refusal of a chat means for the caller.
 fn refusal(error: &Value) -> Miss {
     let code = error.get("code").and_then(Value::as_i64).unwrap_or(0);
     let why = error
@@ -215,25 +318,6 @@ fn refusal(error: &Value) -> Miss {
     if why.contains("No provider here can chat") || why.contains("AI router not configured") {
         return Miss::CannotCarry("squirrel has no model engine of its own to ask".to_string());
     }
-    // Squirrel puts the kind of failure in front of the engine's own words.
     let plain = why.strip_prefix("Operation failed: ").unwrap_or(why);
     Miss::Failed(plain.to_string())
-}
-
-/// Squirrel speaks over a unix socket, which this platform does not have.
-#[cfg(not(unix))]
-pub async fn chat_stream(
-    _socket: &Path,
-    _body: &Value,
-    _events: &mpsc::Sender<Value>,
-) -> Result<Carried, Miss> {
-    Err(Miss::CannotCarry(
-        "squirrel is reached over a unix socket, which this platform does not have".to_string(),
-    ))
-}
-
-/// Squirrel speaks over a unix socket, which this platform does not have.
-#[cfg(not(unix))]
-pub async fn rpc(_socket: &Path, _method: &str, _params: Value) -> Result<Value, String> {
-    Err("squirrel is reached over a unix socket, which this platform does not have".to_string())
 }

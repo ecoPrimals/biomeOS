@@ -363,6 +363,9 @@ async fn page_handler(
         "ollama": state.services.ollama_url,
         "forge": state.services.forge_url,
         "primals": state.services.primals,
+        "terminal": true,
+        "terminal_kind": if cfg!(unix) { "pty" } else { "win-pipe" },
+        "squirrel": crate::squirrel::socket().map(|p| p.display().to_string()),
         "vendor": {
             "monaco": vendor::has(vendor, "monaco/vs/loader.js"),
             "xterm": vendor::has(vendor, "xterm/xterm.js"),
@@ -430,7 +433,9 @@ async fn boot_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         "ollama": state.services.ollama_url,
         "forge": state.services.forge_url,
         "primals": state.services.primals,
-        "terminal": cfg!(unix),
+        "terminal": true,
+        "terminal_kind": if cfg!(unix) { "pty" } else { "win-pipe" },
+        "squirrel": crate::squirrel::socket().map(|p| p.display().to_string()),
     }))
 }
 
@@ -443,7 +448,9 @@ async fn status_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse
         "forge": state.services.forge_url,
         "ollama": state.services.ollama_url,
         "primals_detected": state.services.primals,
-        "terminal": cfg!(unix),
+        "terminal": true,
+        "terminal_kind": if cfg!(unix) { "pty" } else { "win-pipe" },
+        "squirrel": crate::squirrel::socket().map(|p| p.display().to_string()),
         "ts": chrono::Utc::now().to_rfc3339(),
     }))
 }
