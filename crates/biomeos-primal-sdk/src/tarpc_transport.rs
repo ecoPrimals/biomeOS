@@ -162,18 +162,54 @@ pub async fn serve_tarpc_health(
     Ok(())
 }
 
-/// Windows fallback — tarpc over TCP (placeholder until full Named Pipe transport).
+/// Windows tarpc over TCP — binds `127.0.0.1:0`, writes sibling `.port` file
+/// (`foo.tarpc.sock` → `foo.tarpc.port`) for [`biomeos_atomic_deploy::tarpc_client`].
 #[cfg(windows)]
 pub async fn serve_tarpc_health(
     socket_path: impl AsRef<Path>,
-    _service: impl HealthRpc + Clone + Send + 'static,
+    service: impl HealthRpc + Clone + Send + 'static,
 ) -> Result<()> {
+    use futures_util::StreamExt;
+    use tarpc::serde_transport::tcp;
+    use tarpc::server::{BaseChannel, Channel};
+    use tokio_serde::formats::Bincode;
+
     let path = socket_path.as_ref();
-    tracing::warn!(
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await.ok();
+    }
+
+    let mut incoming = tcp::listen("127.0.0.1:0", Bincode::default).await?;
+    let local = incoming.local_addr();
+    let port = local.port();
+    let port_file = path.with_extension("port");
+    tokio::fs::write(&port_file, port.to_string()).await?;
+
+    tracing::info!(
         socket = %path.display(),
-        "tarpc Unix transport unavailable on Windows; TCP fallback not yet wired"
+        port_file = %port_file.display(),
+        %port,
+        "tarpc HealthRpc TCP sidecar listening (Windows)"
     );
-    anyhow::bail!("tarpc Unix transport unavailable on Windows")
+
+    while let Some(transport_result) = incoming.next().await {
+        match transport_result {
+            Ok(transport) => {
+                let service = service.clone();
+                let channel = BaseChannel::with_defaults(transport);
+                let requests = channel.execute(service.serve());
+                let mut requests = Box::pin(requests);
+                while let Some(fut) = futures_util::StreamExt::next(&mut requests).await {
+                    fut.await;
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "tarpc TCP accept error");
+            }
+        }
+    }
+
+    Ok(())
 }
 
 /// Default `HealthRpc` implementation suitable for any primal.

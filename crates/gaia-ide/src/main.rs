@@ -3,9 +3,11 @@
 
 //! # Gaia IDE — Sovereign Agentic Editor
 //!
-//! One local server that is the whole editor: it serves the page, reads and
-//! writes the workspace, runs real shells, and carries chat to the local
-//! model engine. Nothing is loaded from the internet at run time.
+//! Lower Willis: the local invert of the HUD. One program on the gate serves
+//! the editor, reads and writes the workspace, runs real shells, and carries
+//! chat to the local model engine. It looks for the full Nucleus on this
+//! device (tower, node, nest, squirrel). Nothing is loaded from the internet
+//! at run time, and Willis is not where this editor runs.
 //!
 //! ## Architecture
 //!
@@ -29,6 +31,7 @@
 //! │  /api/ollama/*      → proxy to the local model engine    │
 //! │  /api/forge/*       → proxy to Forgejo                   │
 //! │  /api/status        → what was found at start            │
+//! │  /api/nucleus       → tower, node, nest, squirrel here   │
 //! │  /api/boot          → the same facts the page starts     │
 //! │                       with, for a face that is not a page│
 //! │  /gaia/*            → Gaia's own API                     │
@@ -63,10 +66,13 @@ mod filesystem;
 mod gaia_api;
 mod git;
 mod guard;
+mod nucleus;
 mod ollama;
+mod opencode_run;
 mod proxy;
 mod reach;
 mod squirrel;
+mod squirrel_mcp;
 mod terminal;
 mod tools;
 mod vendor;
@@ -297,6 +303,7 @@ fn router(state: Arc<AppState>, vendor_dir: &Path) -> Router {
     let routes = Router::new()
         .route("/", get(page_handler))
         .route("/api/status", get(status_handler))
+        .route("/api/nucleus", get(nucleus_handler))
         .route("/api/boot", get(boot_handler))
         // The workspace
         .route("/api/fs/read", get(filesystem::read_file))
@@ -363,6 +370,7 @@ async fn page_handler(
         "ollama": state.services.ollama_url,
         "forge": state.services.forge_url,
         "primals": state.services.primals,
+        "nucleus": nucleus::report(&state.services.primals),
         "terminal": true,
         "terminal_kind": if cfg!(unix) { "pty" } else { "win-pipe" },
         "squirrel": crate::squirrel::socket().map(|p| p.display().to_string()),
@@ -421,18 +429,25 @@ fn content_policy(hosts: &[String]) -> HeaderValue {
         .unwrap_or_else(|_| HeaderValue::from_static("default-src 'self'"))
 }
 
+/// `/api/nucleus` — which seats of the full Nucleus are on this device.
+async fn nucleus_handler() -> impl IntoResponse {
+    Json(nucleus::report(&discovery::primal_sockets()))
+}
+
 /// `/api/boot` — what a face of the IDE needs to start: the folders it may
 /// open and what was found on this device. The page gets the same inside
 /// its HTML; a face that is not a page (a native window) asks here, with
 /// the session token.
 async fn boot_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let present = discovery::primal_sockets();
     Json(serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "home": config::home(),
         "roots": state.config.roots,
         "ollama": state.services.ollama_url,
         "forge": state.services.forge_url,
-        "primals": state.services.primals,
+        "primals": present,
+        "nucleus": nucleus::report(&present),
         "terminal": true,
         "terminal_kind": if cfg!(unix) { "pty" } else { "win-pipe" },
         "squirrel": crate::squirrel::socket().map(|p| p.display().to_string()),
@@ -441,13 +456,16 @@ async fn boot_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
 
 /// Status endpoint — what was found at start
 async fn status_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let present = discovery::primal_sockets();
     Json(serde_json::json!({
         "gaia_ide": true,
+        "seat": nucleus::SEAT,
         "version": env!("CARGO_PKG_VERSION"),
         "license": "AGPL-3.0-or-later",
         "forge": state.services.forge_url,
         "ollama": state.services.ollama_url,
-        "primals_detected": state.services.primals,
+        "primals_detected": present,
+        "nucleus": nucleus::report(&present),
         "terminal": true,
         "terminal_kind": if cfg!(unix) { "pty" } else { "win-pipe" },
         "squirrel": crate::squirrel::socket().map(|p| p.display().to_string()),

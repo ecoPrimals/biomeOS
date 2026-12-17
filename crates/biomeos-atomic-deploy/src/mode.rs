@@ -173,6 +173,7 @@ impl BiomeOsMode {
     /// Check if a primal is reachable via its transport endpoint.
     async fn primal_reachable(socket_path: &str) -> bool {
         let path = PathBuf::from(socket_path);
+        let pid_path = path.with_extension("pid");
 
         let endpoint_available = {
             #[cfg(unix)]
@@ -181,13 +182,26 @@ impl BiomeOsMode {
             }
             #[cfg(windows)]
             {
-                path.exists() || path.with_extension("port").exists()
+                // sock · tarpc .port · NUCLEUS-written .pid (tcp/windows substrate)
+                path.exists() || path.with_extension("port").exists() || pid_path.exists()
             }
         };
 
         if !endpoint_available {
             debug!("Transport endpoint not found: {}", socket_path);
             return false;
+        }
+
+        // Windows TCP substrate: UDS connect always fails even when the primal
+        // is supervised. PID file (written at spawn) = Tower atom present.
+        #[cfg(windows)]
+        if !path.exists() && pid_path.exists() {
+            debug!(
+                "Tower primal live via pid (tcp/windows): {} → {}",
+                socket_path,
+                pid_path.display()
+            );
+            return true;
         }
 
         let endpoint = TransportEndpoint::UnixSocket { path };
@@ -202,10 +216,19 @@ impl BiomeOsMode {
                     "Endpoint exists but connection failed: {} - {}",
                     socket_path, e
                 );
+                // Last resort on Windows: pid still means NUCLEUS is supervising it
+                #[cfg(windows)]
+                if pid_path.exists() {
+                    return true;
+                }
                 false
             }
             Err(_) => {
                 debug!("Connection timeout: {}", socket_path);
+                #[cfg(windows)]
+                if pid_path.exists() {
+                    return true;
+                }
                 false
             }
         }

@@ -678,6 +678,9 @@ mod tests {
             workspace: dir.to_path_buf(),
             squirrel,
             cursor,
+            worker: None,
+            engine: None,
+            mcp: None,
         }
     }
 

@@ -184,6 +184,7 @@ button{cursor:pointer}
 
 <header id="topbar">
   <span class="logo">🌿 GAIA IDE</span>
+  <span class="pill" id="pill-nucleus" title="Lower Willis. The HUD is the upper mirror.">nucleus —</span>
   <input id="workspace" type="text" spellcheck="false" title="Workspace folder — type a path and press Enter" aria-label="Workspace folder">
   <button class="btn quiet" id="btn-up" title="Open the parent folder">↑ up</button>
   <button class="btn quiet" id="btn-new" title="New file in this workspace">+ file</button>
@@ -1652,6 +1653,11 @@ function wire() {
 }
 
 async function start() {
+  const n = G.nucleus;
+  if (n && n.layers) {
+    $('pill-nucleus').textContent = n.layers.map(l => l.layer + ' ' + l.here + '/' + l.of).join(' · ');
+    $('pill-nucleus').title = n.law || '';
+  }
   $('pill-primals').textContent = 'sockets: ' + (G.primals ? G.primals.length : '—');
   if (G.primals && G.primals.length) $('pill-primals').title = 'biomeOS sockets live on this device (primals and the capabilities they serve): ' + G.primals.join(', ');
   const asked = new URLSearchParams(location.search).get('dir');

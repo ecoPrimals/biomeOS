@@ -221,26 +221,57 @@ pub async fn transition_to_coordinated_with_runtime_dir(
     let discovery_socket =
         nucleation.assign_socket_with_runtime_dir(&network_provider, family_id, runtime_dir);
 
+    // Windows / TCP-only: primals often never write UDS sockets — PID files
+    // (written by NUCLEUS at spawn) are the readiness atom. Treat sock OR pid.
+    let tcp_substrate = cfg!(windows) || biomeos_types::env_config::is_tcp_only_bind_mode();
+    let tower_atom_ready = |sock: &Path| -> bool {
+        if sock.exists() {
+            return true;
+        }
+        sock.with_extension("pid").exists()
+    };
+
     loop {
         if start.elapsed() > max_wait {
+            if tcp_substrate
+                && (tower_atom_ready(&security_socket) || tower_atom_ready(&discovery_socket))
+            {
+                info!(
+                    "✅ Tower Atomic live on tcp/windows substrate (pid/partial) — \
+                     continuing without UDS sock wait"
+                );
+                break;
+            }
             return Err(anyhow::anyhow!(
                 "Tower Atomic did not become available within 30s. \
                  Ensure {security_provider} and {network_provider} primals are running for bootstrap."
             ));
         }
 
-        let security_exists = security_socket.exists();
-        let discovery_exists = discovery_socket.exists();
+        let security_ready = tower_atom_ready(&security_socket);
+        let discovery_ready = tower_atom_ready(&discovery_socket);
 
-        if security_exists && discovery_exists {
-            info!("✅ Tower Atomic sockets detected");
+        if security_ready && discovery_ready {
+            if security_socket.exists() && discovery_socket.exists() {
+                info!("✅ Tower Atomic sockets detected");
+            } else {
+                info!(
+                    "✅ Tower Atomic ready (sock/pid) security={} discovery={} tcp_substrate={tcp_substrate}",
+                    if security_socket.exists() { "sock" } else { "pid" },
+                    if discovery_socket.exists() {
+                        "sock"
+                    } else {
+                        "pid"
+                    },
+                );
+            }
             break;
         }
 
         debug!(
             "   Waiting for Tower Atomic... (security: {}, discovery: {})",
-            if security_exists { "✓" } else { "✗" },
-            if discovery_exists { "✓" } else { "✗" }
+            if security_ready { "✓" } else { "✗" },
+            if discovery_ready { "✓" } else { "✗" }
         );
 
         sleep(check_interval).await;

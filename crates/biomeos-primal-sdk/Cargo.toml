@@ -23,7 +23,8 @@ futures-util = { workspace = true }
 tokio = { workspace = true, features = ["net", "io-util", "fs"] }
 
 # tarpc for high-performance binary RPC (protocol escalation)
-tarpc = { workspace = true }
+# tcp feature: Windows tarpc sidecar binds 127.0.0.1:0 + writes .port file
+tarpc = { workspace = true, features = ["tcp"] }
 
 # Zero-copy IPC payloads (wateringHole guidelines)
 bytes = { workspace = true }

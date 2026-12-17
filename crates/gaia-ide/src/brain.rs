@@ -276,13 +276,12 @@ pub struct CrossAsk {
 
 /// `/api/cross` — the first model answers `message`, and each next one hears
 /// what the one before it said. Squirrel picks the gate that holds each model.
+/// When squirrel is not listening, the model engine on this device runs the
+/// same chain. That is the door an outside over-agent uses.
 pub async fn cross(
     State(state): State<Arc<AppState>>,
     Json(asked): Json<CrossAsk>,
 ) -> impl IntoResponse {
-    let Some(socket) = Brain::here(&state).squirrel else {
-        return Json(json!({ "error": "squirrel is not on this machine" }));
-    };
     let names: Vec<&str> = asked
         .models
         .iter()
@@ -293,6 +292,18 @@ pub async fn cross(
     if asked.message.trim().is_empty() || names.len() < 2 {
         return Json(json!({ "error": "give a message and at least two models" }));
     }
+    let brain = Brain::here(&state);
+    let Some(socket) = brain.squirrel else {
+        let Some(base) = brain.engine else {
+            return Json(json!({
+                "error": "squirrel is not on this machine, and no model engine was found"
+            }));
+        };
+        return match cascade(&base, asked.message.trim(), &names).await {
+            Ok(trail) => Json(trail),
+            Err(why) => Json(json!({ "error": why })),
+        };
+    };
     match squirrel::rpc(
         &socket,
         "ai.cross",
@@ -303,6 +314,52 @@ pub async fn cross(
         Ok(trail) => Json(trail),
         Err(why) => Json(json!({ "error": why })),
     }
+}
+
+/// The mixture, asked of the engine on this device: each model hears the
+/// one before it, then answers.
+async fn cascade(base: &str, message: &str, models: &[&str]) -> Result<Value, String> {
+    let mut heard = String::new();
+    let mut steps = Vec::with_capacity(models.len());
+    for (n, model) in models.iter().enumerate() {
+        let user = if n == 0 {
+            message.to_string()
+        } else {
+            format!(
+                "Kevin asked:\n{message}\n\nThe model before you answered:\n{heard}\n\n\
+                 Answer him yourself. Keep what is right, and say where you differ."
+            )
+        };
+        let body = json!({
+            "model": model,
+            "stream": false,
+            "messages": [
+                {"role": "system", "content": "You are one model in a mixture on this device. Answer in plain words."},
+                {"role": "user", "content": user},
+            ],
+        });
+        let text = ollama::call(
+            hyper::Method::POST,
+            &format!("{base}/api/chat"),
+            Some(&body),
+        )
+        .await?;
+        let value: Value = serde_json::from_str(&text).map_err(|e| format!("bad answer: {e}"))?;
+        if let Some(err) = value.get("error").and_then(Value::as_str) {
+            return Err(format!("{model}: {err}"));
+        }
+        let answer = value["message"]["content"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if answer.is_empty() {
+            return Err(format!("{model} answered with nothing"));
+        }
+        heard.clone_from(&answer);
+        steps.push(json!({ "model": model, "text": answer }));
+    }
+    Ok(json!({ "via": "engine", "message": message, "steps": steps }))
 }
 
 /// `/api/chat` — chat without tools, answered as lines of JSON as the model
@@ -399,6 +456,6 @@ impl Drop for Written {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "brain_tests.rs"]
 mod tests;

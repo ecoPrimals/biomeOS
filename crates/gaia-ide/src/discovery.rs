@@ -14,7 +14,7 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 use tracing::{debug, info, warn};
 
-use crate::config::{self, Config};
+use crate::config::Config;
 
 /// What was found at start.
 #[derive(Debug, Clone)]
@@ -76,23 +76,57 @@ async fn find(what: &str, given: Option<&str>, ports: &[u16], check: &str) -> Op
     None
 }
 
+/// Loopback doors. A `.sock` file is a Unix socket. On Windows that path is
+/// only a file, so a seat counts when its TCP port accepts a connection.
+const TCP_DOORS: &[(&str, u16)] = &[
+    ("beardog", 7710),
+    ("songbird", 7780),
+    ("toadstool", 7792),
+    ("nestgate", 8795),
+    ("squirrel", 11438),
+];
+
+/// Names of the primals seated on this device.
+pub(crate) fn primal_sockets() -> Vec<String> {
+    let mut names = socket_files();
+    for (name, port) in TCP_DOORS {
+        if tcp_open(*port) {
+            names.push((*name).to_string());
+        }
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// Names of the sockets in the biomeOS runtime directory.
-fn primal_sockets() -> Vec<String> {
-    let Ok(read) = std::fs::read_dir(config::runtime_dir()) else {
+///
+/// On Windows the same path is a file that can outlive the process, so it
+/// is not a seat.
+#[cfg(windows)]
+fn socket_files() -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(not(windows))]
+fn socket_files() -> Vec<String> {
+    let Ok(read) = std::fs::read_dir(crate::config::runtime_dir()) else {
         return Vec::new();
     };
-    let mut names: Vec<String> = read
-        .flatten()
+    read.flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
             let stem = name.strip_suffix(".sock")?;
             // `x.tarpc.sock` and `x-family.sock` are second doors to the same primal.
             (!stem.contains('.') && !stem.contains('-')).then(|| stem.to_string())
         })
-        .collect();
-    names.sort();
-    names.dedup();
-    names
+        .collect()
+}
+
+fn tcp_open(port: u16) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    // `connect_timeout` returns at once on this Windows desk, closed or not.
+    std::net::TcpStream::connect(addr).is_ok()
 }
 
 /// True when a Gaia IDE is already answering on this device's port.

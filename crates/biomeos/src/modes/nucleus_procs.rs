@@ -437,11 +437,22 @@ pub(super) async fn auto_register_with_discovery_provider(
     };
 
     let discovery_socket = socket_dir.join(format!("{discovery_name}-{family_id}.sock"));
+    let discovery_pid = socket_dir.join(format!("{discovery_name}-{family_id}.pid"));
     if !discovery_socket.exists() {
-        warn!(
-            "Discovery provider socket not found at {} — skipping auto-registration",
-            discovery_socket.display()
-        );
+        // Windows / TCP-only: songbird is alive via pid/TCP; UDS auto-register
+        // is skipped (Neural API + TOML translations cover the mesh).
+        if cfg!(windows) || discovery_pid.exists() {
+            info!(
+                "Discovery provider UDS absent at {} (pid/tcp substrate) — \
+                 skipping UDS auto-registration (Neural API covers providers)",
+                discovery_socket.display()
+            );
+        } else {
+            warn!(
+                "Discovery provider socket not found at {} — skipping auto-registration",
+                discovery_socket.display()
+            );
+        }
         return;
     }
 

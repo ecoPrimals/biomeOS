@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
+# Lower Willis on a Linux gate (eastGate, biomeGate).
+# Northgate is Windows: scripts/install.ps1.
+#
 # Build Gaia IDE as one file and put it on this device for this user:
 #
 #   ~/.local/bin/gaia-ide                         the whole IDE (static, scripts inside)

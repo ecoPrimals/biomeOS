@@ -215,15 +215,22 @@ pub async fn run(cfg: NucleusRunConfig) -> Result<()> {
             }
         }
 
-        // Wait for socket to appear (use health_socket for primals with separate JSON-RPC sockets).
-        // Non-fatal: on SELinux/Android, the primal may be alive on TCP without a UDS socket.
-        let socket_appeared = wait_for_socket(
-            &health_socket,
-            biomeos_types::constants::timeouts::NUCLEUS_SOCKET_WAIT_TIMEOUT,
-            DEFAULT_SOCKET_POLL_INTERVAL,
-        )
-        .await
-        .is_ok();
+        // Readiness: UDS wait only when sockets are expected.
+        // Windows daily-driver + PRIMAL_BIND_MODE=tcp*: skip 10s sock poll —
+        // pid-first (process still alive) is the atomic. TCP health comes later
+        // via Neural API / dual listeners.
+        let skip_uds_wait = tcp_only || cfg!(windows);
+        let socket_appeared = if skip_uds_wait {
+            false
+        } else {
+            wait_for_socket(
+                &health_socket,
+                biomeos_types::constants::timeouts::NUCLEUS_SOCKET_WAIT_TIMEOUT,
+                DEFAULT_SOCKET_POLL_INTERVAL,
+            )
+            .await
+            .is_ok()
+        };
 
         if socket_appeared {
             let health_ok = health_check_with_backoff(&health_socket).await;
@@ -231,6 +238,19 @@ pub async fn run(cfg: NucleusRunConfig) -> Result<()> {
                 info!("  {} healthy (PID: {:?})", primal, pid);
             } else {
                 warn!("{} health check failed after retries (incubating)", primal);
+            }
+        } else if skip_uds_wait {
+            // Child handle retained below; successful spawn + pid = ready atom.
+            if pid.is_some() {
+                info!(
+                    "  {} ready (PID: {:?}, tcp/windows — UDS wait skipped)",
+                    primal, pid
+                );
+            } else {
+                warn!(
+                    "{} spawned without pid (tcp/windows substrate)",
+                    primal
+                );
             }
         } else {
             warn!(
@@ -336,21 +356,48 @@ pub async fn run(cfg: NucleusRunConfig) -> Result<()> {
         // Without this, capability.call has 0 registered providers since
         // NUCLEUS registers only with Songbird (mesh discovery), not NeuralRouter.
         let rescan_socket = socket_dir.join(format!("neural-api-{family_id}.sock"));
+        let rescan_tcp = tcp_port;
         tokio::spawn(async move {
             use biomeos_core::atomic_client::AtomicClient;
-            let client = AtomicClient::unix(&rescan_socket)
-                .with_timeout(biomeos_types::constants::timeouts::DEFAULT_IPC_TIMEOUT);
-            match client.call("topology.rescan", serde_json::json!({})).await {
-                Ok(resp) => {
-                    let count = resp
-                        .get("registered_capabilities")
-                        .and_then(serde_json::Value::as_u64)
-                        .unwrap_or(0);
-                    info!("Neural API rescan complete: {count} capabilities registered");
+            // Windows / tcp_only: prefer Neural API TCP (default 31415).
+            // Retry: Neural listener races the first rescan (seen as 2s timeout).
+            let port = rescan_tcp.unwrap_or(31415);
+            let use_tcp = cfg!(windows) || rescan_tcp.is_some();
+            let mut last_err = None;
+            for attempt in 1..=6u32 {
+                if attempt > 1 {
+                    tokio::time::sleep(std::time::Duration::from_millis(500 * u64::from(attempt)))
+                        .await;
                 }
-                Err(e) => {
-                    warn!("Neural API rescan failed (will retry on first capability.call): {e}");
+                let client = if use_tcp {
+                    AtomicClient::tcp("127.0.0.1", port).with_timeout(
+                        biomeos_types::constants::timeouts::HEALTH_SWEEP_PRIMAL_TIMEOUT,
+                    )
+                } else {
+                    AtomicClient::unix(&rescan_socket).with_timeout(
+                        biomeos_types::constants::timeouts::HEALTH_SWEEP_PRIMAL_TIMEOUT,
+                    )
+                };
+                match client.call("topology.rescan", serde_json::json!({})).await {
+                    Ok(resp) => {
+                        let count = resp
+                            .get("registered_capabilities")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0);
+                        info!(
+                            "Neural API rescan complete: {count} capabilities registered \
+                             (attempt {attempt})"
+                        );
+                        last_err = None;
+                        break;
+                    }
+                    Err(e) => {
+                        last_err = Some(e);
+                    }
                 }
+            }
+            if let Some(e) = last_err {
+                warn!("Neural API rescan failed after retries (will retry on first capability.call): {e}");
             }
         });
 

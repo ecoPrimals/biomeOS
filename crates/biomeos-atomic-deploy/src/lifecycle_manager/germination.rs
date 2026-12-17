@@ -15,6 +15,18 @@ use super::{
 };
 
 impl LifecycleManager {
+    /// A second announce for the same process is a refresh.
+    /// A different pid is a new process and goes through incubation.
+    async fn same_live_process(&self, name: &str, socket_path: &std::path::Path, pid: Option<u32>) -> bool {
+        let Some(pid) = pid else {
+            return false;
+        };
+        let primals = self.primals.read().await;
+        primals.get(name).is_some_and(|existing| {
+            existing.pid == Some(pid) && existing.socket_path == socket_path
+        })
+    }
+
     /// Register a primal for lifecycle management
     ///
     /// Called after germination to track the primal
@@ -26,6 +38,10 @@ impl LifecycleManager {
         deployment_node: Option<GraphNode>,
     ) -> Result<()> {
         let name = name.into();
+        if self.same_live_process(&name, &socket_path, pid).await {
+            info!("↻ {name} re-announced the same pid and socket; state kept");
+            return Ok(());
+        }
         let depends_on = deployment_node
             .as_ref()
             .map(|n| n.depends_on.clone())
@@ -77,6 +93,10 @@ impl LifecycleManager {
         node_id: impl Into<String>,
     ) -> Result<()> {
         let name = name.into();
+        if self.same_live_process(&name, &socket_path, pid).await {
+            info!("↻ {name} re-announced the same pid and socket; state kept");
+            return Ok(());
+        }
 
         let primal = ManagedPrimal {
             name: name.clone(),
