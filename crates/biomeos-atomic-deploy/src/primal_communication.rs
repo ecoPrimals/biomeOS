@@ -83,9 +83,9 @@ pub async fn verify_mesh_first(
 ///    boot composition anchors on. This is the graph loading from the
 ///    songbird tower.
 /// 2. Push the embedded bootstrap graph projected into the mesh's Graph
-///    dialect via `graph.validate`. Best-effort: the Windows TCP IPC door
-///    does not expose graph methods yet (songbird work item), so a
-///    rejection is logged, never fatal.
+///    dialect via `graph.validate`: nodes (capability from `by_capability` /
+///    `capabilities`), `depends_on` edges, produced `output` keys, and full
+///    metadata. Best-effort: a rejection is logged, never fatal.
 pub async fn hand_off_graph_to_mesh(network_provider: &str) {
     const BOOTSTRAP_GRAPH_TOML: &str = include_str!("../../../graphs/tower_atomic_bootstrap.toml");
 
@@ -107,26 +107,47 @@ pub async fn hand_off_graph_to_mesh(network_provider: &str) {
         .unwrap_or(graph_id);
 
     let mut nodes = Vec::new();
-    match g.get("nodes") {
+    let mut edges = Vec::new();
+    // `[[nodes]]` lives at the TOML document root (each `[section]` resets
+    // the path), not under `[graph]` - check root first, then under graph.
+    let nodes_value = raw.get("nodes").or_else(|| g.get("nodes"));
+    match nodes_value {
         Some(toml::Value::Table(tbl)) => {
             for (key, node) in tbl {
-                nodes.push(project_mesh_node(key, node));
+                let (node_id, node_json, depends_on) = project_mesh_node(key, node);
+                edges.extend(depends_on_edges(&node_id, &depends_on));
+                nodes.push(node_json);
             }
         }
         Some(toml::Value::Array(arr)) => {
             for (idx, node) in arr.iter().enumerate() {
-                nodes.push(project_mesh_node(&format!("node-{idx}"), node));
+                let fallback = format!("node-{idx}");
+                let (node_id, node_json, depends_on) = project_mesh_node(&fallback, node);
+                edges.extend(depends_on_edges(&node_id, &depends_on));
+                nodes.push(node_json);
             }
         }
         _ => {}
+    }
+
+    // GraphMetadata requires created_by/created_at/version; description and
+    // tags are optional. The bootstrap TOML carries its own description.
+    let mut metadata = json!({
+        "created_by": "biomeos-bootstrap",
+        "created_at": chrono::Utc::now().to_rfc3339(),
+        "tags": ["tower-atomic", "bootstrap"],
+        "version": "1.0",
+    });
+    if let Some(desc) = g.get("description").and_then(|v| v.as_str()) {
+        metadata["description"] = json!(desc);
     }
 
     let graph_json = json!({
         "id": graph_id,
         "name": graph_name,
         "nodes": nodes,
-        "edges": [],
-        "metadata": {},
+        "edges": edges,
+        "metadata": metadata,
     });
 
     let client = match AtomicClient::discover(network_provider).await {
@@ -179,30 +200,85 @@ pub async fn hand_off_graph_to_mesh(network_provider: &str) {
 }
 
 /// Project one biomeOS bootstrap-graph node into the mesh GraphNode dialect.
-fn project_mesh_node(fallback_id: &str, node: &toml::Value) -> serde_json::Value {
+///
+/// Returns `(node_id, projected_node, depends_on)` so the caller can build
+/// Graph edges. The bootstrap dialect names a node's produced data with
+/// `output` and its discovery key with `[nodes.primal].by_capability`; both
+/// map into the mesh dialect (`outputs`, `capability`).
+fn project_mesh_node(
+    fallback_id: &str,
+    node: &toml::Value,
+) -> (String, serde_json::Value, Vec<String>) {
     let tbl = node.as_table();
-    let node_id = tbl
-        .and_then(|t| t.get("id"))
-        .and_then(|v| v.as_str())
-        .unwrap_or(fallback_id);
-    let capability = tbl
-        .and_then(|t| t.get("capability"))
-        .or_else(|| tbl.and_then(|t| t.get("primal")))
-        .or_else(|| tbl.and_then(|t| t.get("binary")))
-        .and_then(|v| v.as_str())
-        .unwrap_or("unknown");
-    let passthrough = |key: &str| {
+    let get_str = |key: &str| {
         tbl.and_then(|t| t.get(key))
-            .and_then(|v| serde_json::to_value(v).ok())
-            .unwrap_or_else(|| json!([]))
+            .and_then(|v| v.as_str())
+            .map(String::from)
     };
-    json!({
-        "id": node_id,
+    let node_id = get_str("id").unwrap_or_else(|| fallback_id.to_string());
+
+    // Capability: prefer the discovery key biomeOS resolves the primal by,
+    // then the first registered capability namespace, then a singular
+    // `capability` key, then the rpc_call target.
+    let capability = tbl
+        .and_then(|t| t.get("primal"))
+        .and_then(|p| p.get("by_capability"))
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            tbl.and_then(|t| t.get("capabilities"))
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.first())
+                .and_then(|v| v.as_str())
+        })
+        .or_else(|| {
+            tbl.and_then(|t| t.get("capability"))
+                .and_then(|v| v.as_str())
+        })
+        .or_else(|| {
+            tbl.and_then(|t| t.get("operation"))
+                .and_then(|o| o.get("target"))
+                .and_then(|v| v.as_str())
+        })
+        .unwrap_or("unknown");
+
+    let string_array = |key: &str| -> Vec<String> {
+        tbl.and_then(|t| t.get(key))
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let inputs = string_array("inputs");
+    let mut outputs = string_array("outputs");
+    if outputs.is_empty() {
+        if let Some(o) = get_str("output") {
+            outputs.push(o);
+        }
+    }
+    let depends_on = string_array("depends_on");
+
+    let node_json = json!({
+        "id": node_id.as_str(),
         "capability": capability,
-        "inputs": passthrough("inputs"),
-        "outputs": passthrough("outputs"),
+        "inputs": inputs,
+        "outputs": outputs,
         "config": {},
-    })
+    });
+    (node_id, node_json, depends_on)
+}
+
+/// Build Graph edges from a node's `depends_on` list.
+///
+/// Graph dialect: an edge says the target node (`to`) depends on the source
+/// node (`from`), so each dependency becomes `{from: dep, to: node_id}`.
+fn depends_on_edges(node_id: &str, depends_on: &[String]) -> Vec<serde_json::Value> {
+    depends_on
+        .iter()
+        .map(|dep| json!({ "from": dep, "to": node_id }))
+        .collect()
 }
 
 /// Verify a primal is healthy and query its capabilities (Universal IPC v3.0)
