@@ -300,17 +300,18 @@ RUST_LOG = "swarmvine=info"
 timeout_ms = 30000
 
 [nodes.capabilities_provided]
-"gossip.advertise" = "gossip.advertise"
+# swarmvine's real JSON-RPC surface (capabilities.list on :7800, Dec 2026):
+# gossip.subscribe, gossip.peers, gossip.status, gossip.spread, gossip.inject,
+# gossip.query. Phantom declarations removed (advertise/relay/entries/
+# cascade.notify/endpoint.alive) - swarmvine never implemented them; the
+# orchestration advertise step skips gracefully when gossip.advertise is
+# absent (routing_orchestration.rs has_capability guard).
 "gossip.subscribe" = "gossip.subscribe"
-"gossip.relay" = "gossip.relay"
 "gossip.peers" = "gossip.peers"
-"gossip.entries" = "gossip.entries"
-"gossip.status" = "gossip.status"    # swarmvine current API (Dec 2026)
-"gossip.spread" = "gossip.spread"    # swarmvine current API (Dec 2026)
-"gossip.inject" = "gossip.inject"    # swarmvine current API (Dec 2026)
-"gossip.query" = "gossip.query"      # swarmvine current API (Dec 2026)
-"cascade.notify" = "cascade.notify"
-"endpoint.alive" = "endpoint.alive"
+"gossip.status" = "gossip.status"
+"gossip.spread" = "gossip.spread"
+"gossip.inject" = "gossip.inject"
+"gossip.query" = "gossip.query"
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # OPTIONAL ECOSYSTEM PRIMALS (Registered at runtime when started)

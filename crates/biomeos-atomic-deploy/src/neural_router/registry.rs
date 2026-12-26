@@ -599,7 +599,15 @@ impl NeuralRouter {
             TransportEndpoint::TcpSocket { .. }
             | TransportEndpoint::HttpJsonRpc { .. }
             | TransportEndpoint::AbstractSocket { .. } => return true,
-            TransportEndpoint::UnixSocket { .. } => {}
+            TransportEndpoint::UnixSocket { ref path } => {
+                // Stale-path hygiene: the entry must point under the current
+                // socket dir. A primal can be alive (pid file present) while
+                // this entry's path belongs to a dead nest root (e.g. an old
+                // Desktop install); such entries never answer.
+                if !path.starts_with(socket_dir) {
+                    return false;
+                }
+            }
         }
 
         let primal = entry.primal_name.to_string();

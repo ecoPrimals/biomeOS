@@ -517,7 +517,13 @@ impl NeuralApiServer {
                         if let Some(ref name) = sel.by_name {
                             name.clone()
                         } else if let Some(ref cap) = sel.by_capability {
-                            cap.clone()
+                            // Resolve the capability domain to the canonical
+                            // provider primal (capability_domains.rs). Using the
+                            // raw domain as the primal name registers phantom
+                            // primals ("gossip", "security", ...) whose socket
+                            // paths never exist on Windows.
+                            crate::capability_domains::capability_to_provider(cap)
+                                .unwrap_or_else(|| cap.clone())
                         } else {
                             continue;
                         }
