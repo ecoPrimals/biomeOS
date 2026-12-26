@@ -98,6 +98,20 @@ pass_socket_flag = false
 pass_family_id_flag = false
 [profiles.swarmvine.env_vars]
 BIOMEOS_RUNTIME_DIR = "${XDG_RUNTIME_DIR}/membrane"
+# Windows: swarmvine defaults to an ephemeral TCP port, which invalidates
+# the capability registry on every restart. Pin a stable localhost port.
+TRANSPORT_ENDPOINT = '{"transport":"tcp","host":"127.0.0.1","port":9205}'
 [profiles.swarmvine.capability_sockets]
 SONGBIRD_SOCKET = "discovery"
 BEARDOG_SOCKET = "security"
+
+# Windows substrate: loamspine and rhizocrypt default to UDS-only and never
+# create .sock files on Windows, leaving them unreachable from the Neural API.
+# Their env-var port switches add a localhost JSON-RPC TCP surface.
+[profiles.loamspine]
+[profiles.loamspine.env_vars]
+LOAMSPINE_JSONRPC_PORT = "9202"
+
+[profiles.rhizocrypt]
+[profiles.rhizocrypt.env_vars]
+RHIZOCRYPT_PORT = "9203"

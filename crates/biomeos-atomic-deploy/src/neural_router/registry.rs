@@ -521,6 +521,11 @@ impl NeuralRouter {
     /// Entries are loaded as warm-cache hints (source: "persisted"). Live
     /// discovery will overwrite them with confirmed endpoints. Returns the
     /// number of capabilities loaded.
+    ///
+    /// Hygiene: entries whose primal shows no liveness evidence (no pid file,
+    /// nonexistent socket path) are dropped at load time instead of being
+    /// imported as ghosts. Ghosts can win routing (they register endpoints
+    /// that never answer) and shadow real providers discovered later.
     pub async fn load_persisted_capability_registry(&self, socket_dir: &std::path::Path) -> usize {
         let path = socket_dir.join("capability-registry.json");
         let contents = match tokio::fs::read_to_string(&path).await {
@@ -537,8 +542,17 @@ impl NeuralRouter {
             }
         };
 
+        // Liveness evidence cache: one pid-file scan per distinct primal name.
+        let mut liveness: std::collections::HashMap<String, bool> =
+            std::collections::HashMap::new();
+
         let mut count = 0;
+        let mut ghosts = 0;
         for entry in entries {
+            if !self.persisted_entry_has_liveness(&entry, socket_dir, &mut liveness).await {
+                ghosts += 1;
+                continue;
+            }
             if let Err(e) = self
                 .register_capability(
                     entry.capability.as_ref(),
@@ -554,14 +568,77 @@ impl NeuralRouter {
             }
         }
 
-        if count > 0 {
+        if count > 0 || ghosts > 0 {
             info!(
-                "📋 Loaded {} persisted capabilities from {}",
+                "📋 Loaded {} persisted capabilities from {} ({} ghost entries filtered)",
                 count,
-                path.display()
+                path.display(),
+                ghosts
             );
         }
 
         count
+    }
+
+    /// Decide whether a persisted registry entry references a primal that is
+    /// plausibly alive, using cheap evidence only (no network probes at load
+    /// time). Network-endpoint entries (TCP/HTTP) are always kept: live
+    /// windows-discovery re-verifies them every cycle and prune guards exist
+    /// at runtime. Unix-socket entries need the socket path to exist or the
+    /// primal to have a pid file in the socket dir.
+    async fn persisted_entry_has_liveness(
+        &self,
+        entry: &super::types::RegisteredCapability,
+        socket_dir: &std::path::Path,
+        liveness: &mut std::collections::HashMap<String, bool>,
+    ) -> bool {
+        use biomeos_core::TransportEndpoint;
+
+        // Network endpoints: keep unconditionally (runtime re-verification).
+        match entry.endpoint {
+            TransportEndpoint::TcpSocket { .. }
+            | TransportEndpoint::HttpJsonRpc { .. }
+            | TransportEndpoint::AbstractSocket { .. } => return true,
+            TransportEndpoint::UnixSocket { .. } => {}
+        }
+
+        let primal = entry.primal_name.to_string();
+        if let Some(&alive) = liveness.get(&primal) {
+            return alive;
+        }
+        let alive = Self::primal_has_liveness_evidence(&primal, socket_dir);
+        liveness.insert(primal, alive);
+        alive
+    }
+
+    /// Cheap liveness evidence for a primal: a pid file (`{name}-{family}.pid`
+    /// or `{name}-*.pid`) in the socket dir, or any matching `.sock` path
+    /// present on disk.
+    fn primal_has_liveness_evidence(primal_name: &str, socket_dir: &std::path::Path) -> bool {
+        let Ok(dir_entries) = std::fs::read_dir(socket_dir) else {
+            return false;
+        };
+        let prefix_exact = format!("{primal_name}-");
+        for entry in dir_entries.flatten() {
+            let filename = match entry.file_name().to_str() {
+                Some(f) => f.to_string(),
+                None => continue,
+            };
+            // Pid file: {name}-{family}.pid
+            if filename.ends_with(".pid") && filename.starts_with(&prefix_exact) {
+                return true;
+            }
+            // Socket path: {name}.sock, {name}-{family}.sock, {name}-*.sock
+            if (filename.ends_with(".sock") || filename.ends_with(".port"))
+                && filename.starts_with(&prefix_exact)
+            {
+                return true;
+            }
+            if filename == format!("{primal_name}.sock") || filename == format!("{primal_name}.port")
+            {
+                return true;
+            }
+        }
+        false
     }
 }

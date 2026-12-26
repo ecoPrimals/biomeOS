@@ -97,7 +97,15 @@ impl CapabilityHandler {
         // registry. Songbird handles BTSP handshake, socket resolution, and
         // method translation for composite cross-primal operations.
         if let Ok(tower) = self.router.discover_tower_atomic().await {
-            match self
+            let relay_provider = tower
+                .primals
+                .iter()
+                .find(|p| p.endpoint == tower.primary_endpoint)
+                .map(|p| p.name.to_string())
+                .or_else(|| tower.primals.last().map(|p| p.name.to_string()))
+                .unwrap_or_else(|| "tower_atomic".to_string());
+
+            let mut result = self
                 .router
                 .forward_request_with_timeout(
                     &tower.primary_endpoint,
@@ -105,8 +113,36 @@ impl CapabilityHandler {
                     &ctx.args,
                     ctx.timeout_cap,
                 )
-                .await
-            {
+                .await;
+
+            // Self-healing (same pattern as the translation path): the tower's
+            // primary endpoint comes from the capability registry and can be
+            // stale (e.g. graph-bootstrap registered a .sock the primal never
+            // creates on Windows). On Windows the registry also holds live
+            // TCP endpoints from windows-discovery, so refresh_stale_endpoint
+            // can resolve a working endpoint that the relay path never tried.
+            if result.is_err() {
+                if let Some(refreshed) =
+                    self.router.refresh_stale_endpoint(&relay_provider).await
+                {
+                    debug!(
+                        "   🔄 Retrying {} via refreshed tower endpoint: {}",
+                        semantic_name,
+                        refreshed.display_string()
+                    );
+                    result = self
+                        .router
+                        .forward_request_with_timeout(
+                            &refreshed,
+                            &semantic_name,
+                            &ctx.args,
+                            ctx.timeout_cap,
+                        )
+                        .await;
+                }
+            }
+
+            match result {
                 Ok(value) => {
                     let elapsed_ms = elapsed_ms_since(start);
                     trace!(
@@ -114,13 +150,6 @@ impl CapabilityHandler {
                         semantic_name, elapsed_ms
                     );
                     let routing_trace = ctx.want_trace.then(|| {
-                        let relay_provider = tower
-                            .primals
-                            .iter()
-                            .find(|p| p.endpoint == tower.primary_endpoint)
-                            .map(|p| p.name.to_string())
-                            .or_else(|| tower.primals.last().map(|p| p.name.to_string()))
-                            .unwrap_or_else(|| "tower_atomic".to_string());
                         routing_trace_value(
                             &[
                                 RoutingPhase::RouteResolved {

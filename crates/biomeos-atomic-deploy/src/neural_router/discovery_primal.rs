@@ -225,7 +225,133 @@ impl NeuralRouter {
             }
         }
 
+        // Windows substrate: primals never create .sock files, so the scan
+        // above finds nothing for TCP-only primals. The capability registry
+        // holds the live endpoints windows-discovery registered from
+        // pid-file + netstat scans; fall back to those before giving up.
+        #[cfg(windows)]
+        {
+            let registry = self.capability_registry.read().await;
+            let mut tcp_candidates: Vec<TransportEndpoint> = Vec::new();
+            for registered in registry.values().flatten() {
+                if registered.primal_name.as_ref() != primal_name {
+                    continue;
+                }
+                if matches!(registered.endpoint, TransportEndpoint::TcpSocket { .. })
+                    && !tcp_candidates.contains(&registered.endpoint)
+                {
+                    tcp_candidates.push(registered.endpoint.clone());
+                }
+            }
+            drop(registry);
+
+            for endpoint in tcp_candidates {
+                // Liveness = answers as a JSON-RPC server. A bare TCP connect
+                // is not enough: a primal may expose a second port that
+                // accepts TCP but never replies to JSON-RPC (songbird's 9901),
+                // and forwarding there would burn the full request timeout.
+                // The minimal "status" probe counts any response — including a
+                // JSON-RPC error object — as protocol proof, without needing
+                // the primal to expose health.check.
+                let alive = match &endpoint {
+                    TransportEndpoint::TcpSocket { host, port } => {
+                        Self::probe_jsonrpc_endpoint(host, *port).await
+                    }
+                    _ => false,
+                };
+                if alive {
+                    debug!(
+                        "   Refreshed stale endpoint for {} via registry: {}",
+                        primal_name,
+                        endpoint.display_string()
+                    );
+
+                    // Update discovery cache so subsequent forwards skip the
+                    // dead graph-bootstrap path.
+                    {
+                        let mut cache = self.discovered_primals.write().await;
+                        if let Some(cached) = cache.get_mut(primal_name) {
+                            cached.endpoint = endpoint.clone();
+                            cached.healthy = true;
+                            cached.last_check = chrono::Utc::now();
+                        }
+                    }
+
+                    let caps_to_update: Vec<String> = {
+                        let registry = self.capability_registry.read().await;
+                        registry
+                            .iter()
+                            .filter(|(_cap, providers)| {
+                                providers
+                                    .iter()
+                                    .any(|p| p.primal_name.as_ref() == primal_name)
+                            })
+                            .map(|(cap, _)| cap.clone())
+                            .collect()
+                    };
+                    for cap in caps_to_update {
+                        let _ = self
+                            .register_capability(&cap, primal_name, endpoint.clone(), "endpoint-refresh")
+                            .await;
+                    }
+
+                    return Some(endpoint);
+                }
+            }
+        }
+
         None
+    }
+
+    /// Protocol-aware liveness probe: connect over TCP and send a minimal
+    /// JSON-RPC request. Any response bytes (including a JSON-RPC error
+    /// object) prove the peer speaks JSON-RPC. Used by the Windows registry
+    /// fallback in [`refresh_stale_endpoint`].
+    ///
+    /// Primals differ in which read-only methods they implement (and some
+    /// silently ignore unknown ones without answering), so the probe walks a
+    /// short list of harmless methods on fresh connections and returns true
+    /// on the first response.
+    #[cfg(windows)]
+    async fn probe_jsonrpc_endpoint(host: &str, port: u16) -> bool {
+        for method in ["status", "capabilities.list", "health"] {
+            if Self::probe_jsonrpc_method(host, port, method).await {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[cfg(windows)]
+    async fn probe_jsonrpc_method(host: &str, port: u16, method: &str) -> bool {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let addr = format!("{}:{}", host, port);
+        let Ok(mut stream) = tokio::net::TcpStream::connect(addr.as_str()).await else {
+            return false;
+        };
+
+        let req = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": method,
+            "params": {},
+        });
+        let mut buf = Vec::with_capacity(128);
+        if serde_json::to_writer(&mut buf, &req).is_err() {
+            return false;
+        }
+        buf.push(b'\n');
+        if stream.write_all(&buf).await.is_err() {
+            return false;
+        }
+
+        let mut resp = [0u8; 64];
+        match tokio::time::timeout(std::time::Duration::from_secs(2), stream.read(&mut resp)).await
+        {
+            Ok(Ok(n)) => n > 0,
+            _ => false,
+        }
     }
 
     /// Transport-aware health check (static, for use without `&self`)

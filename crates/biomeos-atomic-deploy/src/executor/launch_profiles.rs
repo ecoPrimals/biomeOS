@@ -22,6 +22,11 @@ pub(crate) struct LaunchProfile {
     /// CLI flag for TCP listen address (TCP-only mode). When set, the primal
     /// receives `--<flag> host:port` instead of the UDS socket path.
     tcp_listen_flag: Option<String>,
+    /// Extra CLI arguments appended verbatim (e.g. `["--port", "9202"]`).
+    /// Used on Windows to give UDS-only primals a TCP surface without
+    /// switching the whole cascade to --tcp-only.
+    #[serde(default)]
+    extra_args: Vec<String>,
     #[serde(default)]
     extra_env: HashMap<String, String>,
     #[serde(default)]
@@ -48,6 +53,7 @@ pub(crate) fn load_launch_profiles() -> LaunchProfilesConfig {
                 pass_family_id: Some(true),
                 env_socket: Some("PRIMAL_SOCKET".to_string()),
                 tcp_listen_flag: None,
+                extra_args: Vec::new(),
                 extra_env: HashMap::new(),
                 env_sockets: HashMap::new(),
                 cli_sockets: HashMap::new(),
@@ -120,6 +126,11 @@ pub(crate) async fn configure_primal_sockets(
 
     // Static extra env vars from the profile
     if let Some(p) = profile {
+        // Extra CLI args (verbatim), e.g. --port for UDS-only primals on Windows
+        for arg in &p.extra_args {
+            cmd.arg(arg);
+        }
+
         for (key, value) in &p.extra_env {
             cmd.env(key, value);
         }

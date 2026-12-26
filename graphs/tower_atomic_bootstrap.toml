@@ -305,6 +305,10 @@ timeout_ms = 30000
 "gossip.relay" = "gossip.relay"
 "gossip.peers" = "gossip.peers"
 "gossip.entries" = "gossip.entries"
+"gossip.status" = "gossip.status"    # swarmvine current API (Dec 2026)
+"gossip.spread" = "gossip.spread"    # swarmvine current API (Dec 2026)
+"gossip.inject" = "gossip.inject"    # swarmvine current API (Dec 2026)
+"gossip.query" = "gossip.query"      # swarmvine current API (Dec 2026)
 "cascade.notify" = "cascade.notify"
 "endpoint.alive" = "endpoint.alive"
 

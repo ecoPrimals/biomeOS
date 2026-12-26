@@ -63,3 +63,13 @@ socket_flag = "--repo"
 GAIA_HUD_PORT = "8095"
 PRIMAL_BIND_MODE = "tcp"
 GAIA_HOME = "biomeOS"
+
+# Windows substrate: loamspine and rhizocrypt are UDS-only by default and
+# never create .sock files on Windows, leaving them unreachable from the
+# Neural API. extra_args gives them a fixed localhost JSON-RPC TCP port
+# (same convention as beardog 9200 / nestgate 9201 / songbird 7700).
+[profiles.loamspine]
+extra_args = ["--port", "9202"]
+
+[profiles.rhizocrypt]
+extra_args = ["--port", "9203"]

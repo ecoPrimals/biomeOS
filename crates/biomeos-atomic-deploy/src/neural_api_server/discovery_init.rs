@@ -10,10 +10,17 @@ use super::NeuralApiServer;
 
 /// Probe a TCP endpoint for capabilities via JSON-RPC `capabilities.list`.
 pub(crate) async fn probe_tcp_capabilities_public(addr: &str) -> Vec<String> {
-    probe_tcp_capabilities(addr).await
+    probe_tcp_capabilities(addr, None).await
 }
 
-async fn probe_tcp_capabilities(addr: &str) -> Vec<String> {
+/// Probe with an optional riboCipher signal prefix (`[tier, version]`).
+/// Signal-enforcing primals (e.g. toadstool) reject unsignalled connections;
+/// family-internal probes may prepend the CLEAR tier signal.
+pub(crate) async fn probe_tcp_capabilities_signaled(addr: &str, signal: [u8; 2]) -> Vec<String> {
+    probe_tcp_capabilities(addr, Some(signal)).await
+}
+
+async fn probe_tcp_capabilities(addr: &str, signal: Option<[u8; 2]>) -> Vec<String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
     use tokio::time::timeout;
@@ -34,8 +41,12 @@ async fn probe_tcp_capabilities(addr: &str) -> Vec<String> {
         return vec![];
     };
 
-    let payload = format!("{}\n", request);
-    if stream.write_all(payload.as_bytes()).await.is_err() {
+    let mut payload: Vec<u8> = Vec::new();
+    if let Some(sig) = signal {
+        payload.extend_from_slice(&sig);
+    }
+    payload.extend_from_slice(format!("{}\n", request).as_bytes());
+    if stream.write_all(&payload).await.is_err() {
         return vec![];
     }
 
@@ -53,22 +64,87 @@ async fn probe_tcp_capabilities(addr: &str) -> Vec<String> {
         return vec![];
     };
 
-    resp.get("result")
-        .and_then(|r| r.get("capabilities"))
-        .and_then(|c| c.as_array())
+    parse_capabilities_response(&resp)
+}
+
+/// Parse a capabilities.list response. Primals shape their capability lists
+/// differently: `result.capabilities`, `result.domains`, `result.methods`,
+/// or `result` as a bare array are all accepted.
+fn parse_capabilities_response(resp: &serde_json::Value) -> Vec<String> {
+    let Some(result) = resp.get("result") else {
+        return vec![];
+    };
+    for key in ["capabilities", "domains", "methods"] {
+        if let Some(arr) = result.get(key).and_then(|c| c.as_array()) {
+            let caps: Vec<String> = arr
+                .iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect();
+            if !caps.is_empty() {
+                return caps;
+            }
+        }
+    }
+    result
+        .as_array()
         .map(|arr| {
             arr.iter()
                 .filter_map(|v| v.as_str().map(String::from))
                 .collect()
         })
-        .or_else(|| {
-            resp.get("result").and_then(|r| r.as_array()).map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect()
-            })
-        })
         .unwrap_or_default()
+}
+
+/// Map pid -> listening TCP ports from `netstat -ano -p tcp`.
+#[cfg(windows)]
+async fn win_listening_ports_by_pid() -> std::collections::HashMap<u32, Vec<u16>> {
+    use std::collections::HashMap;
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let mut map: HashMap<u32, Vec<u16>> = HashMap::new();
+    let Ok(out) = tokio::process::Command::new("netstat")
+        .args(["-ano", "-p", "tcp"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .await
+    else {
+        return map;
+    };
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        // "  TCP    127.0.0.1:53122    0.0.0.0:0    LISTENING    34384"
+        if cols.len() >= 5 && cols[0].eq_ignore_ascii_case("TCP") && cols[3] == "LISTENING" {
+            if let Some(port) = cols[1].rsplit(':').next().and_then(|p| p.parse::<u16>().ok()) {
+                if let Ok(pid) = cols[4].parse::<u32>() {
+                    map.entry(pid).or_default().push(port);
+                }
+            }
+        }
+    }
+    map
+}
+
+/// True when `pid` is alive and its image name starts with `primal`.
+/// Windows reuses pids across reboots, so the image check is mandatory.
+#[cfg(windows)]
+async fn win_pid_alive_as(pid: u32, primal: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let Ok(out) = tokio::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .await
+    else {
+        return false;
+    };
+    let line = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+    line.contains(&format!("\"{pid}\""))
+        && line.starts_with(&format!("\"{}", primal.to_lowercase()))
 }
 
 impl NeuralApiServer {
@@ -97,7 +173,7 @@ impl NeuralApiServer {
 
             for port in TCP_SPAWN_BASE..(TCP_SPAWN_BASE + TCP_SPAWN_SCAN_RANGE) {
                 let addr = format!("{}:{}", host, port);
-                let capabilities = probe_tcp_capabilities(&addr).await;
+                let capabilities = probe_tcp_capabilities(&addr, None).await;
                 if capabilities.is_empty() {
                     continue;
                 }
@@ -155,6 +231,13 @@ impl NeuralApiServer {
                 total_caps += capabilities.len();
                 total_primals += 1;
             }
+        } else if cfg!(windows) {
+            // Windows substrate: primals never create .sock files, so the UDS
+            // directory scan below finds nothing. Discover live primals from
+            // launcher-written pid files + netstat port mapping instead.
+            let (caps, primals) = self.discover_windows_pid_ports().await;
+            total_caps = caps;
+            total_primals = primals;
         } else {
             // UDS mode: scan socket directories
             let socket_dirs = crate::handlers::TopologyHandler::get_socket_directories();
@@ -254,6 +337,140 @@ impl NeuralApiServer {
         } else {
             info!("🔍 Auto-discovery: no running primals found (they will register dynamically)");
         }
+    }
+
+    /// Windows discovery: launcher-written pid files -> liveness check ->
+    /// netstat listening-port map -> `capabilities.list` probe (with a
+    /// riboCipher CLEAR-signal retry for signal-enforcing primals) ->
+    /// register TCP endpoints. Returns `(capabilities, primals)`.
+    #[cfg(windows)]
+    async fn discover_windows_pid_ports(&self) -> (usize, usize) {
+        let family_suffix = format!("-{}.pid", self.family_id);
+        let mut pid_files: Vec<(String, u32)> = Vec::new();
+
+        for socket_dir in crate::handlers::TopologyHandler::get_socket_directories() {
+            let Ok(entries) = std::fs::read_dir(&socket_dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let filename = match entry.file_name().into_string() {
+                    Ok(f) => f,
+                    Err(_) => continue,
+                };
+                let Some(base) = filename.strip_suffix(&family_suffix) else {
+                    continue;
+                };
+                // The coordinator discovers itself; its capabilities are
+                // registered by the Neural API startup path.
+                if base == "biomeos" {
+                    continue;
+                }
+                if let Ok(content) = std::fs::read_to_string(entry.path()) {
+                    if let Ok(pid) = content.trim().parse::<u32>() {
+                        pid_files.push((base.to_string(), pid));
+                    }
+                }
+            }
+        }
+
+        if pid_files.is_empty() {
+            return (0, 0);
+        }
+
+        // pid -> listening TCP ports (self-validating: dead pids own no ports)
+        let ports_by_pid = win_listening_ports_by_pid().await;
+
+        let host: std::sync::Arc<str> =
+            std::env::var(biomeos_types::env_config::vars::BIND_ADDRESS)
+                .unwrap_or_else(|_| {
+                    biomeos_types::constants::endpoints::DEFAULT_LOCALHOST.to_string()
+                })
+                .into();
+
+        let mut total_caps = 0usize;
+        let mut total_primals = 0usize;
+
+        for (primal_name, pid) in pid_files {
+            // Windows reuses pids; the image name must match the primal.
+            if !win_pid_alive_as(pid, &primal_name).await {
+                continue;
+            }
+            let Some(ports) = ports_by_pid.get(&pid) else {
+                debug!(
+                    "   {primal_name}: pid {pid} alive but no TCP ports (pipe-only substrate)"
+                );
+                continue;
+            };
+            let mut sorted = ports.clone();
+            sorted.sort_unstable();
+
+            let mut discovered = false;
+            for port in sorted {
+                let addr = format!("{}:{}", &*host, port);
+                let mut capabilities = probe_tcp_capabilities(&addr, None).await;
+                if capabilities.is_empty() {
+                    // Retry with the riboCipher CLEAR signal for primals that
+                    // enforce transport signaling (Wave 113).
+                    capabilities = probe_tcp_capabilities_signaled(
+                        &addr,
+                        [biomeos_types::constants::ribocipher::SIGNAL_CLEAR, 0x01],
+                    )
+                    .await;
+                }
+                if capabilities.is_empty() {
+                    continue;
+                }
+
+                let endpoint = biomeos_core::TransportEndpoint::TcpSocket {
+                    host: host.clone(),
+                    port,
+                };
+                for cap in &capabilities {
+                    if let Err(e) = self
+                        .router
+                        .register_capability(
+                            cap,
+                            &primal_name,
+                            endpoint.clone(),
+                            "windows-discovery",
+                        )
+                        .await
+                    {
+                        warn!("   Failed to register {}.{}: {}", primal_name, cap, e);
+                    }
+                }
+
+                // Lifecycle registration for health monitoring + resurrection
+                let lifecycle_params = serde_json::json!({
+                    "name": primal_name,
+                    "socket_path": format!("tcp://{}:{}", &*host, port),
+                });
+                if let Err(e) = self
+                    .lifecycle_handler
+                    .register(&Some(lifecycle_params))
+                    .await
+                {
+                    debug!("   Lifecycle registration skipped for {primal_name}: {e}");
+                }
+
+                info!(
+                    "   🔍 Discovered {} — {} capabilities via tcp://{}:{} (pid {pid})",
+                    primal_name,
+                    capabilities.len(),
+                    &*host,
+                    port
+                );
+                total_caps += capabilities.len();
+                total_primals += 1;
+                discovered = true;
+                break; // first responsive port wins
+            }
+            if !discovered {
+                debug!("   {primal_name}: pid {pid} — no responsive capabilities.list port");
+            }
+        }
+
+        (total_caps, total_primals)
     }
 
     /// Probe a primal's UDS socket for its capabilities via `capabilities.list`.

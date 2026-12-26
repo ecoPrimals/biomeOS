@@ -19,7 +19,7 @@
 use biomeos_types::primal_names::{
     AIRSPRING, BARRACUDA, BEARDOG, BIOMEOS, CORALREEF, ESOTERICWEBB, FOOTPRINT, GROUNDSPRING,
     HEALTHSPRING, HOTSPRING, LOAMSPINE, LUDOSPRING, NESTGATE, NEURALSPRING, PETALTONGUE,
-    RHIZOCRYPT, SONGBIRD, SQUIRREL, SWEETGRASS, TIDEGLASS, TOADSTOOL, WETSPRING,
+    RHIZOCRYPT, SONGBIRD, SQUIRREL, SWEETGRASS, SWARMVINE, TIDEGLASS, TOADSTOOL, WETSPRING,
 };
 use dashmap::DashMap;
 use std::collections::HashMap;
@@ -72,6 +72,15 @@ pub const BOOTSTRAP_CAPABILITY_HINTS: &[CapabilityDomain] = &[
             "stun",
             "onion",
         ],
+    },
+    // Gossip/epidemic domain — fallback-only provider: swarmVine.
+    // The roster graph declares a "gossip" node; without this mapping the
+    // graph bootstrap falls back to "use capability as primal name" and
+    // registers a phantom `gossip` primal with a dead .sock endpoint that
+    // shadows swarmVine's live gossip.* TCP capabilities.
+    CapabilityDomain {
+        provider: SWARMVINE,
+        capabilities: &["gossip", "epidemic"],
     },
     // Storage domain — fallback-only provider: NestGate
     CapabilityDomain {

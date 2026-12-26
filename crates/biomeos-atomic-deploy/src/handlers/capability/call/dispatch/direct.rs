@@ -43,7 +43,7 @@ impl CapabilityHandler {
                     .map(|p| p.name.to_string())
                     .unwrap_or_else(|| "unknown".to_string());
 
-                let result = if use_ribocipher {
+                let mut result = if use_ribocipher {
                     self.router
                         .forward_request_ribocipher(
                             &atomic.primary_endpoint,
@@ -62,6 +62,43 @@ impl CapabilityHandler {
                         )
                         .await
                 };
+
+                // Self-healing: the registry endpoint can be a dead
+                // graph-bootstrap .sock path (Windows primals never create
+                // .sock files, and without a port-file companion the connect
+                // fails instantly). The registry also holds live TCP endpoints
+                // from windows-discovery; refresh and retry once before
+                // falling through to the mesh fallback.
+                if result.is_err() {
+                    if let Some(refreshed) =
+                        self.router.refresh_stale_endpoint(&primary_name).await
+                    {
+                        debug!(
+                            "   🔄 Retrying {} via refreshed endpoint: {}",
+                            semantic_name,
+                            refreshed.display_string()
+                        );
+                        result = if use_ribocipher {
+                            self.router
+                                .forward_request_ribocipher(
+                                    &refreshed,
+                                    &forward_method,
+                                    &ctx.args,
+                                    ctx.timeout_cap,
+                                )
+                                .await
+                        } else {
+                            self.router
+                                .forward_request_with_timeout(
+                                    &refreshed,
+                                    &forward_method,
+                                    &ctx.args,
+                                    ctx.timeout_cap,
+                                )
+                                .await
+                        };
+                    }
+                }
 
                 let elapsed_ms = elapsed_ms_since(start);
 
