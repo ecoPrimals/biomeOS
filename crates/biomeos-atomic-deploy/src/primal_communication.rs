@@ -76,12 +76,16 @@ pub async fn verify_mesh_first(
     Err(last_err.unwrap_or_else(|| anyhow!("mesh verification failed")))
 }
 
-/// Hand the Tower Atomic bootstrap graph to the mesh for validation.
+/// Exchange the Tower Atomic graph with the mesh intercom.
 ///
-/// The tower atomic's graph rides on songbird: the embedded bootstrap graph
-/// is projected into the mesh's Graph dialect and validated through the
-/// intercom before composition proceeds, so boot is anchored on the live
-/// tower state. Best-effort: a rejection is logged, never fatal.
+/// The tower atomic's graph rides on songbird, in both directions:
+/// 1. Pull `mesh.topology` — the live tower view (nodes/edges/self) that
+///    boot composition anchors on. This is the graph loading from the
+///    songbird tower.
+/// 2. Push the embedded bootstrap graph projected into the mesh's Graph
+///    dialect via `graph.validate`. Best-effort: the Windows TCP IPC door
+///    does not expose graph methods yet (songbird work item), so a
+///    rejection is logged, never fatal.
 pub async fn hand_off_graph_to_mesh(network_provider: &str) {
     const BOOTSTRAP_GRAPH_TOML: &str = include_str!("../../../graphs/tower_atomic_bootstrap.toml");
 
@@ -132,6 +136,32 @@ pub async fn hand_off_graph_to_mesh(network_provider: &str) {
             return;
         }
     };
+
+    // Pull the live tower view: this is the graph loading from the songbird
+    // tower - boot composition anchors on it.
+    match client.call("mesh.topology", json!({})).await {
+        Ok(topo) => {
+            let self_node = topo
+                .get("self_node_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("?");
+            let node_count = topo
+                .get("node_count")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let edge_count = topo
+                .get("edge_count")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            info!(
+                "✅ Tower graph loaded from {network_provider}: self={self_node}, nodes={node_count}, edges={edge_count}"
+            );
+        }
+        Err(e) => {
+            warn!("⚠️ Graph handoff: mesh.topology pull failed: {e}");
+        }
+    }
+
     match client.call("graph.validate", graph_json).await {
         Ok(result) => {
             let valid = result.get("valid").and_then(|v| v.as_bool());
