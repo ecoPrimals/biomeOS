@@ -32,6 +32,11 @@ pass_socket_flag = false
 [profiles.beardog.env_vars]
 PRIMAL_BIND_MODE = "tcp"
 PORT = "9200"
+# Chair machine: Tier-0 endpoint pins the TCP fallback to loopback.
+# beardog's resolve_effective_tcp_listen hardcodes 0.0.0.0 when only
+# PORT is set; TRANSPORT_ENDPOINT wins and keeps 9200 on 127.0.0.1.
+# PORT stays set because the tcp-only guard requires it before tier 0.
+TRANSPORT_ENDPOINT = '{"transport":"tcp","host":"127.0.0.1","port":9200}'
 
 [profiles.songbird]
 subcommand = "server"
@@ -107,11 +112,15 @@ BEARDOG_SOCKET = "security"
 
 # Windows substrate: loamspine and rhizocrypt default to UDS-only and never
 # create .sock files on Windows, leaving them unreachable from the Neural API.
-# Their env-var port switches add a localhost JSON-RPC TCP surface.
+# Their env-var port switches add a JSON-RPC TCP surface. Bind pins keep the
+# surface on loopback (chair machine): loamspine defaults to BIND_ALL_IPV4 and
+# rhizocrypt falls back to PRODUCTION_BIND_ADDRESS (0.0.0.0) without a host pin.
 [profiles.loamspine]
 [profiles.loamspine.env_vars]
 LOAMSPINE_JSONRPC_PORT = "9202"
+LOAMSPINE_BIND_ADDRESS = "127.0.0.1"
 
 [profiles.rhizocrypt]
 [profiles.rhizocrypt.env_vars]
 RHIZOCRYPT_PORT = "9203"
+RHIZOCRYPT_RPC_HOST = "127.0.0.1"
