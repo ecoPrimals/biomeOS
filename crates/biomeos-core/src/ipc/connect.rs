@@ -51,16 +51,32 @@ async fn connect_unix_or_portfile(path: &std::path::Path) -> io::Result<Transpor
 
 #[cfg(windows)]
 async fn connect_unix_or_portfile(path: &std::path::Path) -> io::Result<TransportStream> {
-    let port_file = path.with_extension("port");
-    let port_str = tokio::fs::read_to_string(&port_file).await.map_err(|e| {
-        io::Error::new(
-            e.kind(),
-            format!(
-                "No Unix sockets on Windows and port-file not found: {}",
-                port_file.display()
-            ),
-        )
-    })?;
+    // Windows has no Unix sockets; primals advertise a TCP port through a
+    // companion port-file. Two naming forms coexist on disk:
+    //   replace-form: `name.sock` -> `name.port`      (with_extension("port"))
+    //   append-form:  `name.sock` -> `name.sock.port`
+    // Try both before giving up.
+    let replace_form = path.with_extension("port");
+    let mut appended = path.as_os_str().to_os_string();
+    appended.push(".port");
+    let append_form = std::path::PathBuf::from(appended);
+
+    let (port_file, port_str) = match tokio::fs::read_to_string(&replace_form).await {
+        Ok(s) => (replace_form, s),
+        Err(e1) => match tokio::fs::read_to_string(&append_form).await {
+            Ok(s) => (append_form, s),
+            Err(_) => {
+                return Err(io::Error::new(
+                    e1.kind(),
+                    format!(
+                        "No Unix sockets on Windows and port-file not found: {} or {}",
+                        replace_form.display(),
+                        append_form.display()
+                    ),
+                ))
+            }
+        },
+    };
 
     let port: u16 = port_str.trim().parse().map_err(|_| {
         io::Error::new(

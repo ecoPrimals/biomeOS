@@ -171,16 +171,18 @@ impl SystemPaths {
     }
 
     /// Returns the biomeOS runtime directory under an XDG-style parent (`$XDG_RUNTIME_DIR`),
-    /// or the `/tmp/biomeos-$USER`-style fallback when `runtime_parent` is `None`.
+    /// or falls back to the `get_runtime_dir` resolution chain when `runtime_parent` is `None`.
     ///
-    /// Does not read `XDG_RUNTIME_DIR`; callers pass the parent explicitly or use `None` for the
-    /// same fallback as `get_runtime_dir` when that variable is unset.
+    /// When `runtime_parent` is `None`, the environment chain is consulted:
+    /// `BIOMEOS_SOCKET_DIR` → `$XDG_RUNTIME_DIR/membrane` → `/run/membrane`.
+    /// Windows and container deployments that set `BIOMEOS_SOCKET_DIR` therefore
+    /// resolve to their real runtime dir instead of a hardcoded Linux path.
     #[must_use]
     pub fn runtime_dir_from_xdg_parent(runtime_parent: Option<&Path>) -> PathBuf {
         if let Some(p) = runtime_parent {
             p.join(primal_names::MEMBRANE_DIR)
         } else {
-            PathBuf::from("/run/membrane")
+            Self::get_runtime_dir().unwrap_or_else(|_| PathBuf::from("/run/membrane"))
         }
     }
 

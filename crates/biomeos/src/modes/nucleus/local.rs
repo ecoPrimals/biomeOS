@@ -122,6 +122,14 @@ pub async fn run(cfg: NucleusRunConfig) -> Result<()> {
     info!("  Socket dir: {}", socket_dir.display());
     tokio::fs::create_dir_all(&socket_dir).await?;
 
+    // Write our own pid file so liveness consumers (and the prune guard in
+    // the capability registry) can find the coordinator the same way they
+    // find primals: `{socket_dir}/biomeos-{family_id}.pid`.
+    let self_pid_path = socket_dir.join(format!("biomeos-{family_id}.pid"));
+    if let Err(e) = tokio::fs::write(&self_pid_path, std::process::id().to_string()).await {
+        warn!("Failed to write biomeOS pid file: {e}");
+    }
+
     // R9: remove stale sockets left by previous crashes before probing.
     // This prevents consumers from hitting dead sockets (50+ observed by
     // wetSpring in production — see WETSPRING_UPSTREAM_BIOMEOS_STALE_SOCKETS).
@@ -147,11 +155,14 @@ pub async fn run(cfg: NucleusRunConfig) -> Result<()> {
                 .filter(|p| !active_primals.contains(p))
                 .collect();
             if needed.is_empty() {
-                info!("  All primals already running -- nothing to start");
-                warn!("NUCLEUS already running with all required primals.");
-                return Ok(());
+                // Warm resume: every required primal is already up. Continue
+                // with an empty launch set so the coordinator, Neural API,
+                // and capability registry still come up and attach to the
+                // existing ecosystem instead of exiting early.
+                info!("  All primals already running -- warm resume: attaching coordinator");
+            } else {
+                info!("  Need to start: {:?}", needed);
             }
-            info!("  Need to start: {:?}", needed);
             needed
         }
     };
@@ -456,6 +467,7 @@ pub async fn run(cfg: NucleusRunConfig) -> Result<()> {
     }
 
     shutdown_children(children, &socket_dir, &family_id).await;
+    let _ = tokio::fs::remove_file(&self_pid_path).await;
     info!("NUCLEUS stopped.");
 
     Ok(())

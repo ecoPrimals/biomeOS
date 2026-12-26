@@ -194,6 +194,14 @@ impl NeuralRouter {
             if let Some(ep) = endpoint {
                 if Self::check_endpoint_health(&ep).await {
                     healthy_primals.insert(primal_name.clone());
+                } else if self.supervisor_pid_alive(primal_name).await {
+                    // Windows primals never create .sock files, so the socket
+                    // probe fails by design. A live pid file means the primal
+                    // process is up; keep the registration and reset strikes.
+                    debug!(
+                        "Primal '{primal_name}' socket probe failed but pid file shows it is alive; keeping registration"
+                    );
+                    healthy_primals.insert(primal_name.clone());
                 } else {
                     failed_primals.insert(primal_name.clone());
                 }
@@ -244,6 +252,85 @@ impl NeuralRouter {
         }
 
         (probed, pruned)
+    }
+
+    /// Resolve the socket (runtime) directory used for pid-file lookups.
+    ///
+    /// Mirrors `SystemPaths::get_runtime_dir`'s environment chain:
+    /// `BIOMEOS_SOCKET_DIR` → `$XDG_RUNTIME_DIR/membrane`.
+    fn supervisor_socket_dir() -> Option<PathBuf> {
+        if let Some(dir) = biomeos_types::env_config::socket_dir() {
+            return Some(dir);
+        }
+        biomeos_types::env_config::xdg_runtime_dir()
+            .map(|d| d.join(biomeos_types::primal_names::MEMBRANE_DIR))
+    }
+
+    /// Check whether a primal's launcher-written pid file says the process is
+    /// still alive.
+    ///
+    /// Windows primals listen on TCP and never create `.sock` files, so socket
+    /// health probes fail by design. The NUCLEUS launcher writes
+    /// `{socket_dir}/{name}-{family_id}.pid` for every spawned primal; when
+    /// that process is still running, a failed socket probe must not count as
+    /// a strike toward pruning.
+    ///
+    /// The pid is verified with `tasklist` and the image name must match the
+    /// primal base name, because Windows reuses pids across reboots.
+    #[cfg(windows)]
+    async fn supervisor_pid_alive(&self, primal_name: &str) -> bool {
+        use std::os::windows::process::CommandExt;
+        use tokio::process::Command;
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let Some(socket_dir) = Self::supervisor_socket_dir() else {
+            return false;
+        };
+
+        // Registry names may or may not carry the family suffix; build the
+        // candidate pid-file paths for both forms.
+        let base = primal_name
+            .strip_suffix(&format!("-{}", self.family_id))
+            .unwrap_or(primal_name);
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        candidates.push(socket_dir.join(format!("{primal_name}.pid")));
+        if base != primal_name {
+            candidates.push(socket_dir.join(format!("{base}.pid")));
+        }
+        let suffixed = socket_dir.join(format!("{primal_name}-{}.pid", self.family_id));
+        if !candidates.contains(&suffixed) {
+            candidates.push(suffixed);
+        }
+
+        for pid_path in candidates {
+            let Ok(pid_str) = tokio::fs::read_to_string(&pid_path).await else {
+                continue;
+            };
+            let Ok(pid) = pid_str.trim().parse::<u32>() else {
+                continue;
+            };
+            let Ok(out) = Command::new("tasklist")
+                .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .await
+            else {
+                continue;
+            };
+            let line = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+            if line.contains(&format!("\"{pid}\"")) && line.starts_with(&format!("\"{base}")) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Non-Windows stub: socket probes are authoritative on Unix, so this
+    /// guard never suppresses a prune there.
+    #[cfg(not(windows))]
+    async fn supervisor_pid_alive(&self, _primal_name: &str) -> bool {
+        false
     }
 
     /// Probe a newly-spawned primal and register its capabilities.

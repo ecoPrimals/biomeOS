@@ -68,6 +68,10 @@ impl NeuralRouter {
                     ));
                 if resolved.exists() {
                     resolved
+                } else if let Some(win_endpoint) =
+                    Self::windows_portfile_endpoint(&family_suffixed)
+                {
+                    win_endpoint
                 } else {
                     return Err(anyhow!(
                         "Primal '{}' not found: tried {} and {}",
@@ -103,6 +107,36 @@ impl NeuralRouter {
         );
 
         Ok(primal)
+    }
+
+    /// On Windows, primals never create `.sock` files; they advertise a TCP
+    /// port through a companion port-file. If either naming form exists
+    /// (`name.port` replace-form or `name.sock.port` append-form), return the
+    /// family-suffixed path so connect-time port-file indirection can resolve
+    /// the real TCP port. Returns `None` on non-Windows or when no port-file
+    /// companion exists.
+    #[cfg(windows)]
+    fn windows_portfile_endpoint(socket_path: &std::path::Path) -> Option<std::path::PathBuf> {
+        let replace_form = socket_path.with_extension("port");
+        let mut appended = socket_path.as_os_str().to_os_string();
+        appended.push(".port");
+        let append_form = std::path::PathBuf::from(appended);
+        if replace_form.exists() || append_form.exists() {
+            debug!(
+                "   📍 Windows port-file companion found for {}; using {} as endpoint",
+                socket_path.display(),
+                socket_path.display()
+            );
+            Some(socket_path.to_path_buf())
+        } else {
+            None
+        }
+    }
+
+    /// Non-Windows stub: socket files are authoritative on Unix.
+    #[cfg(not(windows))]
+    fn windows_portfile_endpoint(_socket_path: &std::path::Path) -> Option<std::path::PathBuf> {
+        None
     }
 
     /// Refresh a stale endpoint for a primal by re-scanning the socket directory.
