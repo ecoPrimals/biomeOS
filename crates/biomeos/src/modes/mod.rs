@@ -17,5 +17,6 @@ pub mod nucleus_attach;
 pub mod nucleus_ingest;
 pub mod plasmodium;
 pub mod rootpulse;
+pub mod stack;
 pub mod verify_lineage;
 pub mod version;

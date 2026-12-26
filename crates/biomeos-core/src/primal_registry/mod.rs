@@ -11,7 +11,7 @@
 //!
 //! This is the foundation for `BiomeOS` as a "PopOS/Windows bootloader" for primals.
 
-mod remote;
+pub mod remote;
 
 use anyhow::Result;
 use biomeos_types::CapabilityTaxonomy; // Phase 1 enum (not PrimalCapability struct!)

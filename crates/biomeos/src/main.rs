@@ -231,6 +231,13 @@ enum Mode {
         dry_run: bool,
     },
 
+    /// Stack mode - release-based ecosystem acquisition (GitHub Releases to depot)
+    #[command(name = "stack")]
+    Stack {
+        #[command(subcommand)]
+        command: modes::stack::StackCommand,
+    },
+
     /// NUCLEUS - Start, ingest, and emit spores
     #[command(name = "nucleus")]
     Nucleus {
@@ -700,6 +707,7 @@ pub(crate) async fn dispatch_mode(cli: Cli) -> Result<()> {
         Mode::Plasmodium { command } => modes::plasmodium::run(command).await,
         Mode::RootPulse { command } => modes::rootpulse::dispatch(command).await,
         Mode::Continuous { graph, dry_run } => modes::continuous::run(graph, dry_run).await,
+        Mode::Stack { command } => modes::stack::run(command).await,
         Mode::Nucleus { command } => match command {
             NucleusCommand::Start {
                 mode: nucleus_mode,

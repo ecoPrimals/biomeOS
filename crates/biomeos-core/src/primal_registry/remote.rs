@@ -15,15 +15,17 @@ use std::path::{Path, PathBuf};
 /// GitHub API: release payload (subset).
 #[derive(Debug, Deserialize)]
 pub struct GitHubRelease {
-    pub(crate) tag_name: String,
-    pub(crate) assets: Vec<GitHubAsset>,
+    pub tag_name: String,
+    pub assets: Vec<GitHubAsset>,
 }
 
 /// GitHub API: release asset (subset).
 #[derive(Debug, Deserialize)]
 pub struct GitHubAsset {
-    pub(crate) name: String,
-    pub(crate) browser_download_url: String,
+    pub name: String,
+    pub browser_download_url: String,
+    /// SHA256 digest as published by the GitHub Releases API (`sha256:<hex>`), when present.
+    pub digest: Option<String>,
 }
 
 pub fn registry_cache_dir() -> Result<PathBuf> {
@@ -339,6 +341,14 @@ mod tests {
         assert_eq!(r.tag_name, "v1.0.0");
         assert_eq!(r.assets.len(), 1);
         assert_eq!(r.assets[0].name, "bin");
+    }
+
+    #[test]
+    fn github_release_deserializes_asset_digest() {
+        let json = r#"{"tag_name":"v2.0.0","assets":[{"name":"bin.exe","browser_download_url":"https://a/b.exe","digest":"sha256:abc123"}]}"#;
+        let r: GitHubRelease = serde_json::from_str(json).expect("serde");
+        assert_eq!(r.tag_name, "v2.0.0");
+        assert_eq!(r.assets[0].digest.as_deref(), Some("sha256:abc123"));
     }
 
     #[test]
