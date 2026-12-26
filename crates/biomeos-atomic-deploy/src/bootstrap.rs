@@ -14,7 +14,9 @@ use crate::mode::BiomeOsMode;
 use crate::neural_executor::GraphExecutor;
 use crate::neural_router::NeuralRouter;
 use crate::nucleation::{SocketNucleation, SocketStrategy};
-use crate::primal_communication::{establish_btsp_tunnel, verify_primal_health};
+use crate::primal_communication::{
+    establish_btsp_tunnel, hand_off_graph_to_mesh, verify_mesh_first, verify_primal_health,
+};
 use anyhow::Result;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -277,7 +279,31 @@ pub async fn transition_to_coordinated_with_runtime_dir(
         sleep(check_interval).await;
     }
 
-    // Layer 1: Verify security provider health
+    // Layer 1: call the mesh intercom (network provider) FIRST. The tower
+    // atomic's graph loads through songbird, so the mesh must be verified
+    // before composition proceeds. Direct socket path, then auto-discovery
+    // with bounded retry (Windows readiness is pid-based and flips before
+    // the primal binds its JSON-RPC door).
+    match verify_mesh_first(&discovery_socket, &network_provider).await {
+        Ok((caps, via)) => {
+            info!(
+                "✅ {} healthy via {via} with {} capabilities",
+                network_provider,
+                caps.len()
+            );
+            // Graph handoff: validate the tower atomic bootstrap graph
+            // through the mesh so boot composition rides on live tower state.
+            hand_off_graph_to_mesh(&network_provider).await;
+        }
+        Err(e) => {
+            warn!(
+                "⚠️ Mesh intercom health check failed: {} (continuing without mesh)",
+                e
+            );
+        }
+    }
+
+    // Layer 2: Verify security provider health.
     match verify_primal_health(&security_socket, &security_provider).await {
         Ok(caps) => {
             info!(
@@ -290,23 +316,6 @@ pub async fn transition_to_coordinated_with_runtime_dir(
             warn!(
                 "⚠️ {} health check failed: {} (continuing with degraded security)",
                 security_provider, e
-            );
-        }
-    }
-
-    // Layer 2: Verify network provider health
-    match verify_primal_health(&discovery_socket, &network_provider).await {
-        Ok(caps) => {
-            info!(
-                "✅ {} healthy with {} capabilities",
-                network_provider,
-                caps.len()
-            );
-        }
-        Err(e) => {
-            warn!(
-                "⚠️ Discovery provider health check failed: {} (continuing without mesh)",
-                e
             );
         }
     }

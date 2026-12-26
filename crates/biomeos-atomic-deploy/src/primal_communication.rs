@@ -12,12 +12,168 @@
 //! - Pure Rust JSON-RPC (no C dependencies)
 //! - Multi-transport support (Unix, Abstract, TCP)
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use biomeos_core::atomic_client::AtomicClient;
 use biomeos_types::primal_names;
 use serde_json::json;
 use std::path::Path;
-use tracing::debug;
+use tracing::{debug, info, warn};
+
+/// Extract capability names from a primal.capabilities result.
+///
+/// Accepts three forms:
+/// - `{"capabilities": ["name", ...]}` — bare string array
+/// - `{"capabilities": [{"name": "...", ...}, ...]}` — Universal IPC
+///   introspection objects
+/// - `{"name": {...descriptor...}, ...}` — capability map (beardog's form)
+fn extract_capability_names(response: &serde_json::Value) -> Vec<String> {
+    if let Some(arr) = response.get("capabilities").and_then(|c| c.as_array()) {
+        return arr
+            .iter()
+            .filter_map(|v| {
+                v.as_str()
+                    .map(String::from)
+                    .or_else(|| v.get("name").and_then(|n| n.as_str()).map(String::from))
+            })
+            .collect();
+    }
+    if let Some(obj) = response.as_object() {
+        return obj.keys().cloned().collect();
+    }
+    Vec::new()
+}
+
+/// Verify the mesh intercom (network provider) with bounded retry.
+///
+/// Direct socket path first; on failure fall back to auto-discovery and
+/// retry — tower-atomic readiness is pid-based on Windows and flips true
+/// before the primal has bound its JSON-RPC door.
+pub async fn verify_mesh_first(
+    socket_path: &Path,
+    primal_name: &str,
+) -> Result<(Vec<String>, &'static str)> {
+    const MESH_VERIFY_ATTEMPTS: u32 = 6;
+
+    match verify_primal_health(socket_path, primal_name).await {
+        Ok(caps) => return Ok((caps, "direct socket")),
+        Err(e) => debug!("Direct mesh verify failed, falling back to discovery: {e}"),
+    }
+
+    let mut last_err = None;
+    for attempt in 1..=MESH_VERIFY_ATTEMPTS {
+        match verify_primal_health_with_discovery(primal_name).await {
+            Ok(caps) => return Ok((caps, "discovery")),
+            Err(e) => {
+                debug!("Mesh verify attempt {attempt}/{MESH_VERIFY_ATTEMPTS} failed: {e}");
+                last_err = Some(e);
+                if attempt < MESH_VERIFY_ATTEMPTS {
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                }
+            }
+        }
+    }
+
+    Err(last_err.unwrap_or_else(|| anyhow!("mesh verification failed")))
+}
+
+/// Hand the Tower Atomic bootstrap graph to the mesh for validation.
+///
+/// The tower atomic's graph rides on songbird: the embedded bootstrap graph
+/// is projected into the mesh's Graph dialect and validated through the
+/// intercom before composition proceeds, so boot is anchored on the live
+/// tower state. Best-effort: a rejection is logged, never fatal.
+pub async fn hand_off_graph_to_mesh(network_provider: &str) {
+    const BOOTSTRAP_GRAPH_TOML: &str = include_str!("../../../graphs/tower_atomic_bootstrap.toml");
+
+    let raw = match toml::from_str::<toml::Value>(BOOTSTRAP_GRAPH_TOML) {
+        Ok(v) => v,
+        Err(e) => {
+            warn!("⚠️ Graph handoff: bootstrap graph parse failed: {e}");
+            return;
+        }
+    };
+    let g = raw.get("graph").unwrap_or(&raw);
+    let graph_id = g
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("tower_atomic_bootstrap");
+    let graph_name = g
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or(graph_id);
+
+    let mut nodes = Vec::new();
+    match g.get("nodes") {
+        Some(toml::Value::Table(tbl)) => {
+            for (key, node) in tbl {
+                nodes.push(project_mesh_node(key, node));
+            }
+        }
+        Some(toml::Value::Array(arr)) => {
+            for (idx, node) in arr.iter().enumerate() {
+                nodes.push(project_mesh_node(&format!("node-{idx}"), node));
+            }
+        }
+        _ => {}
+    }
+
+    let graph_json = json!({
+        "id": graph_id,
+        "name": graph_name,
+        "nodes": nodes,
+        "edges": [],
+        "metadata": {},
+    });
+
+    let client = match AtomicClient::discover(network_provider).await {
+        Ok(c) => c,
+        Err(e) => {
+            warn!("⚠️ Graph handoff: cannot reach {network_provider}: {e}");
+            return;
+        }
+    };
+    match client.call("graph.validate", graph_json).await {
+        Ok(result) => {
+            let valid = result.get("valid").and_then(|v| v.as_bool());
+            info!(
+                "✅ Tower atomic graph '{}' validated through {network_provider} mesh ({} nodes, valid={:?})",
+                graph_id,
+                nodes.len(),
+                valid
+            );
+        }
+        Err(e) => {
+            warn!("⚠️ Graph handoff: graph.validate rejected: {e}");
+        }
+    }
+}
+
+/// Project one biomeOS bootstrap-graph node into the mesh GraphNode dialect.
+fn project_mesh_node(fallback_id: &str, node: &toml::Value) -> serde_json::Value {
+    let tbl = node.as_table();
+    let node_id = tbl
+        .and_then(|t| t.get("id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or(fallback_id);
+    let capability = tbl
+        .and_then(|t| t.get("capability"))
+        .or_else(|| tbl.and_then(|t| t.get("primal")))
+        .or_else(|| tbl.and_then(|t| t.get("binary")))
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown");
+    let passthrough = |key: &str| {
+        tbl.and_then(|t| t.get(key))
+            .and_then(|v| serde_json::to_value(v).ok())
+            .unwrap_or_else(|| json!([]))
+    };
+    json!({
+        "id": node_id,
+        "capability": capability,
+        "inputs": passthrough("inputs"),
+        "outputs": passthrough("outputs"),
+        "config": {},
+    })
+}
 
 /// Verify a primal is healthy and query its capabilities (Universal IPC v3.0)
 ///
@@ -42,15 +198,7 @@ pub async fn verify_primal_health(socket_path: &Path, primal_name: &str) -> Resu
         .context(format!("Failed to query capabilities from {primal_name}"))?;
 
     // Extract capabilities from result
-    let capabilities = response
-        .get("capabilities")
-        .and_then(|c| c.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
+    let capabilities = extract_capability_names(&response);
 
     debug!(
         "Primal {} provides capabilities: {:?}",
@@ -69,10 +217,6 @@ pub async fn verify_primal_health(socket_path: &Path, primal_name: &str) -> Resu
 ///
 /// # Returns
 /// Vector of capability strings the primal provides
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired for mesh health verification")
-)]
 pub async fn verify_primal_health_with_discovery(primal_name: &str) -> Result<Vec<String>> {
     // Discover primal with automatic transport fallback
     let client = AtomicClient::discover(primal_name)
@@ -88,15 +232,7 @@ pub async fn verify_primal_health_with_discovery(primal_name: &str) -> Result<Ve
         .context(format!("Failed to query capabilities from {primal_name}"))?;
 
     // Extract capabilities from result
-    let capabilities = response
-        .get("capabilities")
-        .and_then(|c| c.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
+    let capabilities = extract_capability_names(&response);
 
     debug!(
         "Primal {} provides capabilities: {:?}",
