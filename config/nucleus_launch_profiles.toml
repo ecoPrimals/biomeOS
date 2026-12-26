@@ -58,14 +58,23 @@ subcommand = "server"
 pass_socket_flag = false
 [profiles.skunkbat.env_vars]
 PRIMAL_BIND_MODE = "tcp-only"
-PORT = "9202"
+# skunkbat reads SKUNKBAT_PORT (default 9750) + SKUNKBAT_LISTEN_ADDR
+# (default 127.0.0.1). The old PORT pin was never read — and 9202 is
+# loamspine's port. Pin explicitly to the stable loopback default.
+SKUNKBAT_PORT = "9750"
 
 [profiles.barracuda]
 subcommand = "server"
 pass_socket_flag = false
 [profiles.barracuda.env_vars]
 PRIMAL_BIND_MODE = "tcp_only"
-PORT = "9203"
+# barracuda resolves its TCP door: --bind > --port > BARRACUDA_IPC_BIND >
+# BARRACUDA_IPC_HOST:BARRACUDA_IPC_PORT > 127.0.0.1:0 (ephemeral). The old
+# PORT pin was never read — and 9203 is rhizocrypt's. Ephemeral ports
+# invalidate the capability registry on every restart (swarmvine precedent),
+# so pin a stable loopback port.
+BARRACUDA_IPC_HOST = "127.0.0.1"
+BARRACUDA_IPC_PORT = "9206"
 
 [profiles.nestgate]
 subcommand = "daemon"
